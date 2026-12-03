@@ -142,15 +142,13 @@ pub fn render_ai(state: &State, cards: &[Card], intent: &Intent) -> String {
 }
 
 pub fn help_text() -> String {
-    "Cứ nhắn tự nhiên, không cần lệnh. Ví dụ:\n\
-     • tiền đạo nào còn đổi mảnh được\n\
-     • tìm ST 122-123 thiên tốc độ\n\
-     • Ronaldo BDR có nên lấy không\n\
-     • hậu vệ phải tốt nhất dưới 3000 mảnh (hoặc 3k mảnh)\n\
-     • so sánh Ronaldo với thẻ mẫu ST\n\
-     • lưu Ronaldo vào yêu thích · danh sách yêu thích · bỏ yêu thích Ronaldo\n\
-     • gửi link thẻ FCMHub để mình nhập thẻ, hoặc gửi ảnh chụp thẻ để mình đọc.\n\
-     Mình sẽ tự tìm trong dữ liệu, phân tích PlayStyle/kỹ năng ẩn/chỉ số rồi phán nên lấy hay không."
+    "Chào bạn! Bạn cứ nhắn tin trực tiếp để trò chuyện với AI hoặc gửi ảnh để hỏi bất cứ điều gì, không cần dùng lệnh.\n\n\
+     Một vài ví dụ bạn có thể thử ngay:\n\
+     • Nhắn chuyện, hỏi đáp, dịch thuật, giải thích bất kỳ chủ đề nào\n\
+     • Gửi ảnh (hoặc ảnh dạng file) kèm câu hỏi, hoặc reply vào ảnh cũ để hỏi tiếp\n\
+     • Hỏi về FC Mobile: \"tiền đạo nào còn đổi mảnh được\", \"tìm ST 122-123 thiên tốc độ\", \"Ronaldo BDR có nên lấy không\"\n\
+     • Lưu thẻ: \"lưu Ronaldo vào yêu thích\", \"danh sách yêu thích\", \"so sánh yêu thích\"\n\
+     • Gửi link thẻ FCMHub để nhập thẻ vào dữ liệu."
         .to_string()
 }
 

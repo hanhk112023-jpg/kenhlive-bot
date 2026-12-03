@@ -4,6 +4,8 @@ Bot Telegram viết bằng Rust, không dùng lệnh gạch chéo. Người dùn
 
 ## Cách bot hoạt động
 
+- Trò chuyện trực tiếp với AI bằng tiếng Việt tự nhiên cho mọi chủ đề, không cần bất kỳ lệnh `/` nào (bot tự xoá menu lệnh `/` khi khởi động).
+- Gửi ảnh bất kỳ (ảnh thường, ảnh gửi dạng file giữ nguyên chất lượng, hoặc reply vào ảnh cũ) để hỏi AI đọc, dịch, giải thích hoặc phân tích thẻ FC Mobile.
 - Tìm thẻ theo tên, vị trí, OVR, ngân sách mảnh và lối chơi như tốc độ, rê bóng, tì đè, đánh đầu, thể lực, dứt điểm, chuyền.
 - Chấm điểm theo chỉ số, PlayStyle cấp 1/2/3, kỹ năng ẩn, sao kỹ thuật/chân yếu, tốc độ, rê, thể chất, đánh đầu và thể lực; không chọn chỉ theo OVR hay sút.
 - Trình bày mỗi thẻ đủ OVR, giá mảnh, PlayStyle cấp số, kỹ năng ẩn, sao, tốc độ, rê, thể chất, đánh đầu, thể lực và điểm yếu nếu có.
@@ -12,15 +14,16 @@ Bot Telegram viết bằng Rust, không dùng lệnh gạch chéo. Người dùn
 
 Ví dụ nhắn tự nhiên:
 
+- Trò chuyện, hỏi đáp, dịch thuật hoặc gửi ảnh kèm câu hỏi (hoặc chỉ gửi ảnh).
 - `tiền đạo nào còn đổi mảnh được`
 - `tìm ST 122-123 thiên tốc độ`
 - `Ronaldo BDR có nên lấy không`
 - `hậu vệ phải tốt nhất dưới 3000 mảnh`
 - `so sánh Ronaldo với thẻ mẫu ST`
 - `lưu Ronaldo vào yêu thích`, `danh sách yêu thích`, `bỏ yêu thích Ronaldo`, `so sánh yêu thích`.
-- Gửi link thẻ FCMHub để bot nhập từng thẻ, hoặc gửi ảnh chụp thẻ để AI đọc.
+- Gửi link thẻ FCMHub (có thể kèm câu hỏi) để bot nhập thẻ và phân tích ngay.
 - Dưới mỗi câu trả lời có thẻ, bot hiện nút bấm: ⭐ Yêu thích / 🔎 Phân tích.
-- Admin có thể nhắn `xác nhận Ronaldo BDR còn đổi mảnh` để lưu trạng thái Garena (cần đặt `ADMIN_CHAT_ID`; nhắn `/id` cho bot để biết chat id).
+- Admin có thể nhắn `xác nhận Ronaldo BDR còn đổi mảnh` để lưu trạng thái Garena (cần đặt `ADMIN_CHAT_ID`; nhắn `chat id của mình` cho bot để biết chat id).
 
 ## Cấu trúc mã nguồn
 
@@ -33,6 +36,8 @@ Xem `.env.example`. Ngoài các biến AI/DB có sẵn:
 | Biến | Ý nghĩa |
 | --- | --- |
 | `ADMIN_CHAT_ID` | Chỉ chat này được `xác nhận ... đổi mảnh`. **Nếu không đặt, không ai trên Telegram xác nhận được** (CLI cục bộ vẫn dùng được). |
+| `AI_VISION_MODEL` | Model riêng cho câu hỏi có ảnh (mặc định dùng `AI_REASONING_MODEL` / `nvidia/nemotron-3.5-super-vl-120b-a12b`). |
+| `AI_MAX_TOKENS` | Giới hạn token trả lời AI (mặc định `4096` để model thinking không bị cắt cụt). |
 | `RATE_LIMIT_PER_MIN` | Số tin tối đa mỗi phút mỗi chat (mặc định 10, `0` = tắt, admin được miễn). |
 | `AI_TIMEOUT_SECS` | Timeout gọi AI (mặc định 90s). |
 | `TELEGRAM_API_BASE` | Trỏ tới máy chủ Telegram giả khi kiểm thử (mặc định `https://api.telegram.org`). |

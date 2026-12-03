@@ -11,12 +11,15 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 const MAX_TOOL_ROUNDS: usize = 4;
 const MAX_TOOL_RESULT_CHARS: usize = 12_000;
+const DEFAULT_MAX_TOKENS: u32 = 4096;
 const BREAKER_THRESHOLD: u32 = 3;
 const BREAKER_COOLDOWN_SECS: u64 = 60;
 
-const SYSTEM_PROMPT: &str = "Bạn là trợ lý Telegram tiếng Việt. Chat thường thì trả lời trực tiếp, ngắn gọn và tự nhiên. Nếu câu hỏi về FC Mobile, thẻ, cầu thủ, FCMHub, Garena, OVR, mảnh, PlayStyle hoặc ảnh chụp thẻ, bạn bắt buộc dùng công cụ: gọi search_cards trước để lấy dữ liệu SQLite; nếu kết quả thiếu thẻ cần hỏi hoặc người dùng đưa link/tên chưa có, gọi search_fcmhub để đọc trang FCMHub VN công khai rồi dùng kết quả import. FCMHub không có API công khai đã xác nhận, nên search_fcmhub là công cụ đọc web công khai, có thể lỗi hoặc bị chặn; khi tool lỗi phải nói chưa lấy được và không bịa chỉ số. Chỉ dùng dữ liệu từ tool cho chỉ số, PlayStyle cấp 1/2/3, kỹ năng ẩn, sao, tốc độ, rê, thể chất, đánh đầu, thể lực. Giá mảnh là tham khảo; còn đổi mảnh được hay không chỉ kết luận từ trường garena đã xác nhận. Với câu hỏi thẻ, trình bày đủ OVR, mảnh, PlayStyle, kỹ năng ẩn, sao, tốc độ, rê, thể chất, đánh đầu, thể lực và kết thúc bằng Phán. Telegram chỉ hiển thị văn bản thuần: không dùng Markdown/HTML, bảng hay tiêu đề #; dùng gạch đầu dòng đơn giản và giữ câu trả lời dưới khoảng 3000 ký tự. Người dùng có thể lưu thẻ bằng cách nhắn \"lưu <tên thẻ> vào yêu thích\" hoặc xem \"danh sách yêu thích\".";
+const SYSTEM_PROMPT: &str = "Bạn là trợ lý AI trò chuyện trực tiếp bằng tiếng Việt trên Telegram, thân thiện, tự nhiên và có thể xem ảnh. Người dùng không cần dùng lệnh — hãy trả lời mọi câu hỏi, cuộc trò chuyện và ảnh (ảnh chụp màn hình, tài liệu, bài tập, đời thường...) một cách tự nhiên, rõ ràng và đúng trọng tâm.\n\nRiêng khi người dùng hỏi về game FC Mobile (thẻ, cầu thủ, OVR, mảnh, PlayStyle, kỹ năng ẩn, Garena hoặc ảnh chụp thẻ/đội hình FC Mobile): hãy gọi công cụ search_cards để lấy dữ liệu trong SQLite trước; nếu thiếu thẻ cần hỏi thì gọi search_fcmhub để đọc trang FCMHub VN công khai rồi dùng dữ liệu vừa nhập. Khi search_fcmhub lỗi hoặc bị chặn thì báo chưa lấy được, tuyệt đối không bịa chỉ số. Chỉ dùng dữ liệu từ công cụ cho chỉ số, PlayStyle cấp 1/2/3, kỹ năng ẩn, sao, tốc độ, rê, thể chất, đánh đầu, thể lực. Giá mảnh chỉ là tham khảo; còn đổi mảnh được hay không chỉ kết luận từ trường garena đã xác nhận. Với câu hỏi đánh giá thẻ FC Mobile, trình bày đủ OVR, mảnh, PlayStyle, kỹ năng ẩn, sao, tốc độ, rê, thể chất, đánh đầu, thể lực và kết thúc bằng Phán.\n\nTelegram hiển thị văn bản thuần: không dùng Markdown (**bold**, tiêu đề #, bảng |---|) hay HTML; dùng gạch đầu dòng đơn giản và trình bày gọn gàng.";
 
-// Circuit breaker: khi API ngoài lỗi liên tiếp, tạm bỏ qua AI để không bắt người dùng chờ timeout cho từng tin.
+const DEFAULT_IMAGE_PROMPT: &str = "Xem ảnh này và trả lời trực tiếp, tự nhiên bằng tiếng Việt. Nếu là ảnh thẻ hoặc đội hình FC Mobile thì đọc thông tin và phân tích; nếu là ảnh khác (ảnh chụp màn hình, tài liệu, bài tập, đời thường...) thì mô tả, giải thích hoặc trả lời đúng trọng tâm nội dung trong ảnh.";
+
+// Circuit breaker: khi API ngoài lỗi mạng/5xx liên tiếp, tạm bỏ qua để không bắt người dùng chờ timeout cho từng tin.
 static FAILURES: AtomicU32 = AtomicU32::new(0);
 static DISABLED_UNTIL: AtomicU64 = AtomicU64::new(0);
 
@@ -44,6 +47,30 @@ fn is_retryable(e: &ureq::Error) -> bool {
     }
 }
 
+fn is_service_failure(e: &ureq::Error) -> bool {
+    match e {
+        // 400/422 thường do endpoint không hỗ trợ tham số (vd: tools kèm ảnh) → cho fallback thử lại mà không đóng circuit breaker.
+        ureq::Error::Status(code, _) => *code == 401 || *code == 403 || *code == 429 || *code >= 500,
+        ureq::Error::Transport(_) => true,
+    }
+}
+
+fn configured_max_tokens() -> u32 {
+    env::var("AI_MAX_TOKENS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .filter(|v| *v >= 256)
+        .unwrap_or(DEFAULT_MAX_TOKENS)
+}
+
+fn vision_model(state: &State) -> String {
+    env::var("AI_VISION_MODEL")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| state.ai.reasoning_model.clone())
+}
+
 /// Gọi chat/completions, thử lại 1 lần với lỗi tạm thời. Ghi log lý do lỗi (đã che API key).
 pub fn post_llm(state: &State, body: &Value) -> Option<Value> {
     let api_key = state.ai.api_key.as_ref()?;
@@ -65,12 +92,15 @@ pub fn post_llm(state: &State, body: &Value) -> Option<Value> {
             },
             Err(e) => {
                 let retry = attempt == 0 && is_retryable(&e);
+                let service_err = is_service_failure(&e);
                 log_warn!("AI gọi lỗi (lần {}): {}", attempt + 1, describe_error(e));
                 if retry {
                     std::thread::sleep(std::time::Duration::from_secs(2));
                     continue;
                 }
-                record_failure();
+                if service_err {
+                    record_failure();
+                }
                 return None;
             }
         }
@@ -127,6 +157,44 @@ fn message_content(value: &Value) -> Option<String> {
     }
 }
 
+/// Gọi lại không có `tools` (và tuỳ chọn tắt thinking) — dùng khi endpoint từ chối tool calling
+/// (hay gặp khi gửi kèm ảnh) hoặc khi thinking dùng hết `max_tokens`.
+fn fallback_plain_call(
+    state: &State,
+    model: &str,
+    base_messages: &[Value],
+    text: &str,
+    include_card_context: bool,
+    deep: bool,
+    disable_thinking: bool,
+) -> Option<String> {
+    if !llm_enabled() {
+        return None;
+    }
+    let mut fallback_messages = base_messages.to_vec();
+    if include_card_context {
+        fallback_messages.push(json!({
+            "role": "user",
+            "content": format!("Ngữ cảnh thẻ đã truy xuất:\n{}", retrieved_context(state, text))
+        }));
+    }
+    let mut body = json!({
+        "model": model,
+        "messages": fallback_messages,
+        "temperature": 0.6,
+        "top_p": 0.95,
+        "max_tokens": configured_max_tokens(),
+    });
+    if disable_thinking {
+        if model.contains("nemotron-3.5-super-vl") {
+            body["chat_template_kwargs"] = json!({"enable_thinking": false});
+        }
+    } else if let Some(kwargs) = nemotron_thinking_kwargs(model, deep) {
+        body["chat_template_kwargs"] = kwargs;
+    }
+    message_content(&post_llm(state, &body)?)
+}
+
 pub fn llm_reply_with_image(
     state: &mut State,
     chat_id: i64,
@@ -137,53 +205,61 @@ pub fn llm_reply_with_image(
     if !llm_enabled() {
         return None;
     }
-    let card_q = image_data_url.is_some() || is_card_question(&state.cards, text);
+    let card_q = is_card_question(&state.cards, text);
     let mut messages = vec![json!({"role": "system", "content": SYSTEM_PROMPT})];
     for msg in recent_history(state, chat_id) {
         messages.push(json!({"role": msg.role, "content": msg.content}));
     }
     if let Some(image_url) = image_data_url {
+        let prompt = if text.trim().is_empty() { DEFAULT_IMAGE_PROMPT } else { text };
         messages.push(json!({
             "role": "user",
             "content": [
-                {"type": "text", "text": if text.trim().is_empty() { "Đọc ảnh này. Nếu là thẻ FC Mobile, trích xuất thông tin và phân tích; nếu không phải thẻ, mô tả ngắn." } else { text }},
+                {"type": "text", "text": prompt},
                 {"type": "image_url", "image_url": {"url": image_url}}
             ]
         }));
     } else {
         messages.push(json!({"role": "user", "content": text}));
     }
-    // Bản không có tool-call dùng cho fallback.
+    // Bản gốc không có tool-call dùng cho fallback.
     let base_messages = messages.clone();
     let intent = parse_intent(state, text);
     let q = norm(text);
     let deep = intent.analyze || intent.compare || has_any(&q, &["phan", "so sanh"]) || image_data_url.is_some();
-    let model = if deep { state.ai.reasoning_model.clone() } else { state.ai.model.clone() };
+    let model = if image_data_url.is_some() {
+        vision_model(state)
+    } else if deep {
+        state.ai.reasoning_model.clone()
+    } else {
+        state.ai.model.clone()
+    };
+    let max_tokens = configured_max_tokens();
+
     for round in 0..MAX_TOOL_ROUNDS {
-        let mut body = json!({"model": model, "messages": messages, "temperature": 0.6, "top_p": 0.95, "max_tokens": 1400, "tools": ai_tools(), "tool_choice": "auto"});
-        if round == 0 && card_q && image_data_url.is_none() {
-            body["tool_choice"] = json!({"type": "function", "function": {"name": "search_cards"}});
-        }
+        let mut body = json!({
+            "model": model,
+            "messages": messages,
+            "temperature": 0.6,
+            "top_p": 0.95,
+            "max_tokens": max_tokens,
+            "tools": ai_tools(),
+            "tool_choice": "auto",
+        });
         if round == MAX_TOOL_ROUNDS - 1 {
             // Vòng cuối: bắt buộc trả lời bằng chữ thay vì gọi thêm công cụ.
             body["tool_choice"] = json!("none");
         }
-        if let Some(kwargs) = nemotron_thinking_kwargs(&model, deep) {
-            body["chat_template_kwargs"] = kwargs;
+        let thinking = nemotron_thinking_kwargs(&model, deep);
+        if let Some(kwargs) = &thinking {
+            body["chat_template_kwargs"] = kwargs.clone();
         }
         let value = match post_llm(state, &body) {
             Some(v) => v,
             None => {
-                if !llm_enabled() {
-                    return None;
-                }
-                let mut fallback_messages = base_messages.clone();
-                fallback_messages.push(json!({"role": "user", "content": format!("Ngữ cảnh thẻ đã truy xuất:\n{}", retrieved_context(state, text))}));
-                let mut fallback_body = json!({"model": model, "messages": fallback_messages, "temperature": 0.6, "top_p": 0.95, "max_tokens": 1400});
-                if let Some(kwargs) = nemotron_thinking_kwargs(&model, deep) {
-                    fallback_body["chat_template_kwargs"] = kwargs;
-                }
-                return message_content(&post_llm(state, &fallback_body)?);
+                // Fallback bỏ tools (nhiều endpoint Vision không nhận tools kèm image_url).
+                // Chỉ đính kèm ngữ cảnh thẻ khi câu hỏi thực sự về FC Mobile.
+                return fallback_plain_call(state, &model, &base_messages, text, card_q, deep, false);
             }
         };
         let message = value.get("choices")?.get(0)?.get("message")?.clone();
@@ -203,7 +279,15 @@ pub fn llm_reply_with_image(
                 continue;
             }
         }
-        return message_content(&value);
+        if let Some(reply) = message_content(&value) {
+            return Some(reply);
+        }
+        // Nếu model tiêu hết max_tokens cho phần thinking làm content bị rỗng → thử lại với thinking tắt.
+        if thinking.as_ref().and_then(|k| k.get("enable_thinking")).and_then(|v| v.as_bool()) == Some(true) {
+            log_warn!("AI trả về content rỗng khi bật thinking, thử lại không thinking");
+            return fallback_plain_call(state, &model, &base_messages, text, card_q, false, true);
+        }
+        return None;
     }
     None
 }
@@ -238,6 +322,8 @@ mod tests {
         assert_eq!(message_content(&v).as_deref(), Some("Xin chào"));
         let empty = json!({"choices": [{"message": {"content": "<think>x</think>"}}]});
         assert!(message_content(&empty).is_none());
+        let null_content = json!({"choices": [{"message": {"content": null, "reasoning_content": "nghĩ dài..."}}]});
+        assert!(message_content(&null_content).is_none());
     }
 
     #[test]

@@ -165,25 +165,86 @@ fn send_typing(token: &str, chat_id: i64) {
     let _ = tg_call(token, "sendChatAction", json!({"chat_id": chat_id, "action": "typing"}));
 }
 
-fn telegram_photo_data_url(token: &str, message: &Value) -> Option<String> {
-    let photos = message.get("photo")?.as_array()?;
-    let file_id = photos
-        .iter()
-        .max_by_key(|p| p.get("file_size").and_then(|v| v.as_i64()).unwrap_or(0))?
-        .get("file_id")?
-        .as_str()?;
-    let value =
-        tg_call(token, "getFile", json!({"file_id": file_id})).map_err(|e| log_warn!("getFile lỗi: {}", e)).ok()?;
-    let file_path = value.get("result")?.get("file_path")?.as_str()?;
-    let download_url = format!("{}/file/bot{}/{}", api_base(), token, file_path);
-    let resp = agent().get(&download_url).call().map_err(|e| log_warn!("tải ảnh lỗi: {}", describe_error(e))).ok()?;
-    let mut bytes = Vec::new();
-    resp.into_reader().take(MAX_PHOTO_BYTES + 1).read_to_end(&mut bytes).ok()?;
-    if bytes.len() as u64 > MAX_PHOTO_BYTES {
-        log_warn!("ảnh quá lớn, bỏ qua");
-        return None;
+/// Chọn nguồn ảnh (file_id, mime gợi ý) từ `photo` hoặc `document` (ảnh gửi dạng file).
+fn extract_image_from_msg(message: &Value) -> Option<(String, Option<String>)> {
+    if let Some(photos) = message.get("photo").and_then(|v| v.as_array()) {
+        if let Some(file_id) = photos
+            .iter()
+            .max_by_key(|p| p.get("file_size").and_then(|v| v.as_i64()).unwrap_or(0))
+            .and_then(|p| p.get("file_id"))
+            .and_then(|v| v.as_str())
+        {
+            return Some((file_id.to_string(), Some("image/jpeg".to_string())));
+        }
     }
-    Some(format!("data:image/jpeg;base64,{}", base64_encode(&bytes)))
+    if let Some(doc) = message.get("document") {
+        let mime = doc.get("mime_type").and_then(|v| v.as_str()).unwrap_or("");
+        if mime.starts_with("image/") {
+            if let Some(file_id) = doc.get("file_id").and_then(|v| v.as_str()) {
+                return Some((file_id.to_string(), Some(mime.to_string())));
+            }
+        }
+    }
+    None
+}
+
+/// Tìm ảnh trực tiếp trong tin nhắn, hoặc trong tin nhắn ảnh mà người dùng đang reply vào.
+fn extract_image_source(message: &Value) -> Option<(String, Option<String>)> {
+    extract_image_from_msg(message).or_else(|| message.get("reply_to_message").and_then(extract_image_from_msg))
+}
+
+fn detect_image_mime(bytes: &[u8], hint: Option<&str>) -> &'static str {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return "image/png";
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return "image/webp";
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return "image/gif";
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return "image/jpeg";
+    }
+    match hint {
+        Some("image/png") => "image/png",
+        Some("image/webp") => "image/webp",
+        Some("image/gif") => "image/gif",
+        _ => "image/jpeg",
+    }
+}
+
+fn download_telegram_image(token: &str, file_id: &str, hint_mime: Option<&str>) -> std::result::Result<String, String> {
+    let value = tg_call(token, "getFile", json!({"file_id": file_id})).map_err(|e| {
+        log_warn!("getFile lỗi: {}", e);
+        "Mình chưa tải được ảnh này từ Telegram. Bạn thử gửi lại nhé.".to_string()
+    })?;
+    let file_path = value
+        .get("result")
+        .and_then(|r| r.get("file_path"))
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "Telegram không trả đường dẫn ảnh. Bạn thử gửi lại nhé.".to_string())?;
+    let download_url = format!("{}/file/bot{}/{}", api_base(), token, file_path);
+    let resp = agent().get(&download_url).call().map_err(|e| {
+        log_warn!("tải ảnh lỗi: {}", describe_error(e));
+        "Mình không tải được ảnh lúc này. Bạn thử gửi lại sau chút nhé.".to_string()
+    })?;
+    let mut bytes = Vec::new();
+    resp.into_reader()
+        .take(MAX_PHOTO_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "Đọc dữ liệu ảnh bị lỗi. Bạn thử gửi lại nhé.".to_string())?;
+    if bytes.len() as u64 > MAX_PHOTO_BYTES {
+        log_warn!("ảnh quá lớn (>8MB), bỏ qua");
+        return Err(
+            "Ảnh lớn hơn 8MB nên mình chưa xử lý được. Bạn nén nhỏ lại hoặc gửi dạng ảnh thường nhé.".to_string()
+        );
+    }
+    if bytes.is_empty() {
+        return Err("Ảnh trống, bạn thử gửi lại nhé.".to_string());
+    }
+    let mime = detect_image_mime(&bytes, hint_mime);
+    Ok(format!("data:{};base64,{}", mime, base64_encode(&bytes)))
 }
 
 // ───────────────────────── nút bấm inline ─────────────────────────
@@ -312,8 +373,8 @@ fn handle_message_update(state: &mut State, token: &str, message: &Value, limite
     }
     let Some(chat_id) = message.get("chat").and_then(|c| c.get("id")).and_then(|v| v.as_i64()) else { return };
     let text = message.get("text").or_else(|| message.get("caption")).and_then(|v| v.as_str()).unwrap_or("");
-    let has_photo = message.get("photo").is_some();
-    if text.trim().is_empty() && !has_photo {
+    let image_src = extract_image_source(message);
+    if text.trim().is_empty() && image_src.is_none() {
         return;
     }
     if state.admin_chat_id != Some(chat_id) {
@@ -326,10 +387,16 @@ fn handle_message_update(state: &mut State, token: &str, message: &Value, limite
         }
     }
     send_typing(token, chat_id);
-    let image = if has_photo { telegram_photo_data_url(token, message) } else { None };
-    if text.trim().is_empty() && image.is_none() {
-        return;
-    }
+    let image = match image_src {
+        Some((file_id, hint)) => match download_telegram_image(token, &file_id, hint.as_deref()) {
+            Ok(data_url) => Some(data_url),
+            Err(err_msg) => {
+                let _ = telegram_send(token, chat_id, &err_msg, None);
+                return;
+            }
+        },
+        None => None,
+    };
     let reply = handle_message_media(state, chat_id, text, image.as_deref());
     let kb = keyboard_for_reply(state, chat_id, &reply);
     if let Err(e) = telegram_send(token, chat_id, &reply, kb) {
@@ -358,6 +425,8 @@ pub fn run_telegram(state: &mut State, token: &str) -> Result<()> {
         if state.admin_chat_id.is_some() { "đã cấu hình" } else { "chưa cấu hình" }
     );
     let _ = tg_call(token, "deleteWebhook", json!({"drop_pending_updates": false}));
+    // Xoá menu lệnh `/` nếu từng cài trước đó để người dùng trò chuyện hoàn toàn tự nhiên.
+    let _ = tg_call(token, "deleteMyCommands", json!({}));
     let mut limiter = RateLimiter::from_env();
     let mut offset: i64 = state.telegram_offset;
     let mut backoff = 1u64;
@@ -476,5 +545,34 @@ mod tests {
         assert!(matches!(parse_callback("an:a:b"), Some(CallbackAction::Analyze("a:b"))));
         assert!(parse_callback("zzz:abc").is_none());
         assert!(parse_callback("nocolon").is_none());
+    }
+
+    #[test]
+    fn extracts_photo_document_and_replied_image() {
+        let photo_msg =
+            json!({"photo": [{"file_id": "small", "file_size": 100}, {"file_id": "big", "file_size": 5000}]});
+        assert_eq!(extract_image_source(&photo_msg), Some(("big".to_string(), Some("image/jpeg".to_string()))));
+
+        let img_doc = json!({"document": {"file_id": "doc_png", "mime_type": "image/png"}});
+        assert_eq!(extract_image_source(&img_doc), Some(("doc_png".to_string(), Some("image/png".to_string()))));
+
+        let pdf_doc = json!({"document": {"file_id": "doc_pdf", "mime_type": "application/pdf"}});
+        assert_eq!(extract_image_source(&pdf_doc), None);
+
+        let reply_msg = json!({
+            "text": "phân tích ảnh trên giúp mình",
+            "reply_to_message": {"photo": [{"file_id": "old_pic", "file_size": 2000}]}
+        });
+        assert_eq!(extract_image_source(&reply_msg), Some(("old_pic".to_string(), Some("image/jpeg".to_string()))));
+    }
+
+    #[test]
+    fn detects_image_mime_from_magic_bytes() {
+        assert_eq!(detect_image_mime(b"\x89PNG\r\n\x1a\nrest", None), "image/png");
+        assert_eq!(detect_image_mime(b"RIFF1234WEBPdata", None), "image/webp");
+        assert_eq!(detect_image_mime(b"GIF89adata", None), "image/gif");
+        assert_eq!(detect_image_mime(&[0xFF, 0xD8, 0xFF, 0xE0], None), "image/jpeg");
+        assert_eq!(detect_image_mime(b"unknown", Some("image/png")), "image/png");
+        assert_eq!(detect_image_mime(b"unknown", None), "image/jpeg");
     }
 }

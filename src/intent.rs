@@ -154,6 +154,14 @@ pub fn is_card_question(cards: &[Card], text: &str) -> bool {
     if !mentioned_cards(cards, &q).is_empty() {
         return true;
     }
+    let (min_ovr, _, max_shards) = parse_numeric_filters(&crate::text::fold(text));
+    if has(&q, "manh") && (max_shards.is_some() || has_any(&q, &["doi manh", "gia manh", "ngan sach", "manh sieu sao"]))
+    {
+        return true;
+    }
+    if min_ovr.is_some() && has_any(&q, &["ovr", "st", "rw", "lw", "cm", "cdm", "cb", "rb", "lb", "gk", "cam"]) {
+        return true;
+    }
     has_any(
         &q,
         &[
@@ -161,7 +169,6 @@ pub fn is_card_question(cards: &[Card], text: &str) -> bool {
             "fcmhub",
             "cau thu",
             "ovr",
-            "manh",
             "playstyle",
             "ky nang an",
             "tien dao",
@@ -171,12 +178,11 @@ pub fn is_card_question(cards: &[Card], text: &str) -> bool {
             "thu mon",
             "garena",
             "doi manh",
-            "the",
+            "gia manh",
+            "the mau",
             "st",
             "rw",
             "lw",
-            "cam",
-            "cm",
             "cdm",
             "cb",
             "rb",
@@ -188,11 +194,9 @@ pub fn is_card_question(cards: &[Card], text: &str) -> bool {
             "haaland",
             "kane",
             "salah",
-            "son",
             "de bruyne",
-            "yeu thich",
         ],
-    ) && !has(&q, "cam on")
+    )
 }
 
 /// Câu hỏi nối tiếp kiểu "con đó có nên lấy không".
@@ -272,5 +276,18 @@ mod tests {
         let intent = parse_intent_for(&[sample_card()], "Test có nên lấy không");
         assert_eq!(intent.position.as_deref(), Some("ST"));
         assert!(intent.analyze);
+    }
+
+    #[test]
+    fn card_question_ignores_casual_vietnamese_chat() {
+        let cards = vec![sample_card()];
+        assert!(!is_card_question(&cards, "bạn có thể giải thích bài này giúp mình không"));
+        assert!(!is_card_question(&cards, "hôm nay mình cảm thấy hơi mệt"));
+        assert!(!is_card_question(&cards, "cơn bão này mạnh quá"));
+        assert!(!is_card_question(&cards, "món ăn yêu thích của bạn là gì"));
+        assert!(!is_card_question(&cards, "nhà mình mới sơn lại"));
+        assert!(is_card_question(&cards, "tiền đạo nào còn đổi mảnh được"));
+        assert!(is_card_question(&cards, "dưới 3000 mảnh có con nào"));
+        assert!(is_card_question(&cards, "Test có nên lấy không"));
     }
 }

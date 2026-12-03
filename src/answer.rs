@@ -66,13 +66,26 @@ pub fn retrieved_context(state: &State, text: &str) -> String {
 
 /// Fallback khi không gọi được AI ngoài: dùng history để hiểu câu nối tiếp.
 pub fn local_reply(state: &State, chat_id: i64, text: &str, has_image: bool) -> String {
+    if has_image {
+        return if state.ai.api_key.is_none() {
+            "Để mình đọc và trả lời về ảnh, bạn cần cấu hình NVIDIA_API_KEY (hoặc AI_API_KEY) cho bot trước nhé."
+                .to_string()
+        } else {
+            "Hiện mình chưa kết nối được tới AI đọc ảnh (có thể mạng/API đang bận). Bạn thử gửi lại sau chút nữa nhé."
+                .to_string()
+        };
+    }
     let q = norm(text);
     let pronoun_followup = is_pronoun_followup(text) && last_mentioned_card(state, chat_id).is_some();
-    if !has_image && !is_card_question(&state.cards, text) && !pronoun_followup {
+    if !is_card_question(&state.cards, text) && !pronoun_followup {
         if has_any(&q, &["xin chao", "chao"]) || q.trim().chars().count() < 3 {
             return help_text();
         }
-        return "Mình chưa gọi được AI ngoài lúc này nên phần chat thường đang hạn chế. Bạn hỏi về FC Mobile/thẻ thì mình vẫn lọc bằng dữ liệu nội bộ; khi NVIDIA_API_KEY hoạt động, mình trả lời chat thường và gọi công cụ search thẻ/FCMHub.".to_string();
+        return if state.ai.api_key.is_none() {
+            "Bot chưa cấu hình NVIDIA_API_KEY (hoặc AI_API_KEY) nên chưa thể trò chuyện AI trực tiếp. Hiện mình chỉ trả lời câu hỏi về thẻ FC Mobile từ dữ liệu nội bộ.".to_string()
+        } else {
+            "Hiện AI ngoài đang tạm không phản hồi nên mình chưa trả lời câu này được. Bạn thử nhắn lại sau chút nữa nhé (câu hỏi thẻ FC Mobile mình vẫn trả lời ngay từ dữ liệu nội bộ).".to_string()
+        };
     }
     let mut intent = parse_intent(state, text);
     if intent.mentioned.is_empty() && is_pronoun_followup(text) {
@@ -129,8 +142,20 @@ mod tests {
     #[test]
     fn small_talk_without_card_gets_help() {
         let state = state_with_availability();
-        assert!(ai_answer(&state, "xin chào").contains("Cứ nhắn tự nhiên"));
-        assert!(local_reply(&state, 1, "hôm nay trời đẹp", false).contains("chưa gọi được AI"));
+        assert!(ai_answer(&state, "xin chào").contains("không cần dùng lệnh"));
+        assert!(local_reply(&state, 1, "hôm nay trời đẹp", false).contains("NVIDIA_API_KEY"));
+    }
+
+    #[test]
+    fn image_without_ai_reports_clearly() {
+        let mut state = state_with_availability();
+        let no_key = local_reply(&state, 1, "", true);
+        assert!(no_key.contains("NVIDIA_API_KEY"));
+        assert!(!no_key.contains("Test (BDR)"));
+        state.ai.api_key = Some("k".to_string());
+        let api_down = local_reply(&state, 1, "đây là ảnh gì", true);
+        assert!(api_down.contains("AI đọc ảnh"));
+        assert!(!api_down.contains("Test (BDR)"));
     }
 
     #[test]

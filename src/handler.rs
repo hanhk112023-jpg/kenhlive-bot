@@ -23,8 +23,13 @@ pub fn ai_reply_with_image(state: &mut State, chat_id: i64, text: &str, image_da
 /// Xử lý một tin nhắn và ghi vào history (cả tin người dùng lẫn câu trả lời).
 pub fn handle_message_media(state: &mut State, chat_id: i64, text: &str, image_data_url: Option<&str>) -> String {
     let reply = handle_message_inner(state, chat_id, text, image_data_url);
-    let user_text = if text.trim().is_empty() && image_data_url.is_some() { "[ảnh]" } else { text.trim() };
-    for (role, content) in [("user", user_text), ("assistant", reply.as_str())] {
+    let trimmed = text.trim();
+    let user_text = match (image_data_url.is_some(), trimmed.is_empty()) {
+        (true, true) => "[ảnh]".to_string(),
+        (true, false) => format!("[ảnh] {}", trimmed),
+        (false, _) => trimmed.to_string(),
+    };
+    for (role, content) in [("user", user_text.as_str()), ("assistant", reply.as_str())] {
         if let Err(e) = append_history(state, chat_id, role, content) {
             crate::log_warn!("không lưu được history: {}", e);
         }
@@ -41,28 +46,72 @@ fn is_admin(state: &State, chat_id: i64) -> bool {
     chat_id == 0 || state.admin_chat_id == Some(chat_id)
 }
 
+fn is_chat_id_request(q: &str) -> bool {
+    has_any(
+        q,
+        &["chat id cua minh", "chat id cua toi", "id chat cua minh", "id chat cua toi", "xem chat id", "lay chat id"],
+    ) || q.trim() == "chat id"
+}
+
+fn is_favorites_action(q: &str) -> bool {
+    if !has(q, "yeu thich") {
+        return false;
+    }
+    has_any(
+        q,
+        &[
+            "danh sach yeu thich",
+            "xem yeu thich",
+            "the yeu thich",
+            "so sanh yeu thich",
+            "luu",
+            "them",
+            "danh dau",
+            "bo yeu thich",
+            "bo khoi yeu thich",
+            "xoa yeu thich",
+            "xoa khoi yeu thich",
+            "huy yeu thich",
+            "go yeu thich",
+        ],
+    )
+}
+
+fn is_garena_confirmation(state: &State, q: &str) -> bool {
+    q.trim_start().starts_with("xac nhan")
+        && (has_any(q, &["doi manh", "garena"]) || !mentioned_cards(&state.cards, q).is_empty())
+}
+
 fn handle_message_inner(state: &mut State, chat_id: i64, text: &str, image_data_url: Option<&str>) -> String {
     let text = text.trim();
     if image_data_url.is_some() {
         return ai_reply_with_image(state, chat_id, text, image_data_url);
     }
     if let Some(url) = extract_url(text) {
-        return import_from_url(state, &url);
+        let rest = text.replace(&url, "").trim().to_string();
+        let import_note = import_from_url(state, &url);
+        if rest.is_empty() {
+            return import_note;
+        }
+        // Người dùng gửi link kèm câu hỏi → nhập thẻ rồi trả lời luôn câu hỏi đó.
+        let answer = ai_reply(state, chat_id, &rest);
+        return format!("{}\n\n{}", import_note, answer);
     }
+
+    // Telegram tự gửi `/start` khi người dùng lần đầu bấm nút bắt đầu chat.
+    // Không hỗ trợ lệnh `/` nào khác để người dùng trò chuyện hoàn toàn tự nhiên.
+    if text.split_whitespace().next().unwrap_or("").split('@').next() == Some("/start") {
+        return help_text();
+    }
+
     let q = norm(text);
-
-    // Lệnh Telegram mặc định mà client tự gửi (bot vẫn dùng ngôn ngữ tự nhiên là chính).
-    match text.split_whitespace().next().unwrap_or("").split('@').next().unwrap_or("") {
-        "/start" | "/help" => return help_text(),
-        "/id" => return format!("Chat ID của bạn: {}", chat_id),
-        "/favorites" | "/yeuthich" => return favorites_list(state, chat_id),
-        _ => {}
+    if is_chat_id_request(&q) {
+        return format!("Chat ID của bạn là: {}", chat_id);
     }
-
-    if q.trim_start().starts_with("xac nhan") {
+    if is_garena_confirmation(state, &q) {
         return confirm_availability(state, chat_id, &q);
     }
-    if has(&q, "yeu thich") {
+    if is_favorites_action(&q) {
         return handle_favorites(state, chat_id, text, &q);
     }
     ai_reply(state, chat_id, text)
@@ -91,7 +140,7 @@ fn import_from_url(state: &mut State, url: &str) -> String {
 fn confirm_availability(state: &mut State, chat_id: i64, q: &str) -> String {
     if !is_admin(state, chat_id) {
         return if state.admin_chat_id.is_none() {
-            "Bot chưa cấu hình ADMIN_CHAT_ID nên chưa thể xác nhận trạng thái Garena. Admin hãy nhắn /id để lấy chat id rồi đặt biến ADMIN_CHAT_ID.".to_string()
+            "Bot chưa cấu hình ADMIN_CHAT_ID nên chưa thể xác nhận trạng thái Garena. Admin hãy nhắn \"chat id của mình\" để lấy chat id rồi đặt biến ADMIN_CHAT_ID.".to_string()
         } else {
             "Chỉ admin mới xác nhận trạng thái Garena được.".to_string()
         };
@@ -234,7 +283,18 @@ mod tests {
         // Chat khác không thấy.
         assert!(handle_message(&mut s, 6, "danh sách yêu thích").contains("trống"));
         assert!(handle_message(&mut s, 5, "bỏ yêu thích Test").contains("Đã bỏ"));
-        assert!(handle_message(&mut s, 5, "/favorites").contains("trống"));
+        assert!(handle_message(&mut s, 5, "xem yêu thích").contains("trống"));
+    }
+
+    #[test]
+    fn casual_chat_with_yeu_thich_or_xac_nhan_is_not_hijacked() {
+        let mut s = state();
+        s.admin_chat_id = Some(99);
+        // Câu chuyện thường không bị chặn bởi handler yêu thích / xác nhận Garena.
+        let r1 = handle_message(&mut s, 5, "món ăn yêu thích của bạn là gì?");
+        assert!(!r1.contains("Danh sách yêu thích"), "{}", r1);
+        let r2 = handle_message(&mut s, 5, "xác nhận giúp mình câu tiếng Anh này đúng chưa");
+        assert!(!r2.contains("admin") && !r2.contains("Garena"), "{}", r2);
     }
 
     #[test]
@@ -298,25 +358,29 @@ mod tests {
     }
 
     #[test]
-    fn start_help_and_id_commands() {
+    fn natural_chat_id_and_start_greeting_without_slash_commands() {
         let mut s = state();
-        assert!(handle_message(&mut s, 42, "/start").contains("Cứ nhắn tự nhiên"));
-        assert!(handle_message(&mut s, 42, "/help@my_bot").contains("Cứ nhắn tự nhiên"));
-        assert_eq!(handle_message(&mut s, 42, "/id"), "Chat ID của bạn: 42");
+        assert!(handle_message(&mut s, 42, "/start").contains("không cần dùng lệnh"));
+        assert_eq!(handle_message(&mut s, 42, "chat id của mình là gì"), "Chat ID của bạn là: 42");
+        // Không còn các lệnh /id, /help, /favorites.
+        assert_ne!(handle_message(&mut s, 42, "/id"), "Chat ID của bạn: 42");
+        assert!(!handle_message(&mut s, 42, "/favorites").contains("Danh sách yêu thích"));
     }
 
     #[test]
-    fn history_is_persisted_after_message() {
+    fn history_is_persisted_after_message_and_media() {
         let mut s = state();
         handle_message(&mut s, 3, "Test có nên lấy không");
         assert_eq!(s.history["3"].len(), 2);
         assert_eq!(load_history_db(&s.conn).unwrap()["3"].len(), 2);
+
+        handle_message_media(&mut s, 4, "giải thích ảnh này", Some("data:image/png;base64,AAAA"));
+        assert_eq!(s.history["4"][0].content, "[ảnh] giải thích ảnh này");
     }
 
     #[test]
     fn foreign_url_is_not_imported() {
         let mut s = state();
-        // Không phải link FCMHub: không được coi là link import, đi vào luồng chat thường.
         let reply = handle_message(&mut s, 1, "https://example.com/players/1/x");
         assert!(!reply.contains("Mình đã nhập thẻ"), "{}", reply);
     }
