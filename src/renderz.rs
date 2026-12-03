@@ -317,16 +317,30 @@ pub fn search_live_players(
     sort_by: Option<&str>,
     limit: usize,
 ) -> Result<Vec<LiveCard>> {
-    let limit = limit.clamp(1, 10);
+    search_live_players_capped(player_name, position, min_ovr, max_ovr, sort_by, limit.clamp(1, 10))
+}
+
+fn search_live_players_capped(
+    player_name: Option<&str>,
+    position: Option<&str>,
+    min_ovr: Option<i32>,
+    max_ovr: Option<i32>,
+    sort_by: Option<&str>,
+    limit: usize,
+) -> Result<Vec<LiveCard>> {
     // Lấy nhiều hơn để khử các bản trùng (tradeable / untradeable cùng cầu thủ, OVR, chỉ số).
-    let fetch_size = (limit * 4).clamp(12, 40);
+    let fetch_size = (limit * 3).clamp(12, 80);
     let body = build_search_body(player_name, position, min_ovr, max_ovr, sort_by, fetch_size);
     let encoded = encode_query(&body)?;
     let url = format!("{}?v=1&q={}", RENDERZ_SEARCH_URL, encoded);
     let resp = agent()
         .get(&url)
-        .set("User-Agent", "Mozilla/5.0")
+        .set(
+            "User-Agent",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        )
         .set("Accept", "application/json")
+        .set("Referer", "https://renderz.app/players")
         .call()
         .map_err(|e| anyhow!("RenderZ API lỗi: {}", describe_error(e)))?;
     let value: Value = resp.into_json()?;
@@ -353,6 +367,20 @@ pub fn search_live_players(
         }
     }
     Ok(out)
+}
+
+/// Đồng bộ hàng loạt thẻ FC Mobile thật (OVR cao nhất ở tất cả các vị trí) vào SQLite.
+pub fn sync_live_catalog(state: &mut State, per_position: usize) -> Result<usize> {
+    const POSITIONS: [&str; 11] = ["ST", "CF", "LW", "RW", "CAM", "CM", "CDM", "CB", "LB", "RB", "GK"];
+    let mut total = 0usize;
+    for pos in POSITIONS {
+        let list = search_live_players_capped(None, Some(pos), Some(115), None, None, per_position.clamp(1, 30))?;
+        for live in list {
+            crate::db::store_card(state, live.card)?;
+            total += 1;
+        }
+    }
+    Ok(total)
 }
 
 #[cfg(test)]

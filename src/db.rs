@@ -397,6 +397,24 @@ pub fn load_state() -> Result<State> {
             upsert_card(&conn, card)?;
         }
     }
+    let seed_path = env_path_or("SEED_CARDS_PATH", "data/seed_cards.json");
+    if seed_path.exists() {
+        if let Ok(text) = fs::read_to_string(&seed_path) {
+            if let Ok(seed_cards) = serde_json::from_str::<Vec<Card>>(&text) {
+                let existing: std::collections::HashSet<String> = cards.iter().map(|c| c.id.clone()).collect();
+                let mut added = false;
+                for card in seed_cards {
+                    if !existing.contains(&card.id) {
+                        upsert_card(&conn, &card)?;
+                        added = true;
+                    }
+                }
+                if added {
+                    cards = load_cards_db(&conn)?;
+                }
+            }
+        }
+    }
     if availability.is_empty() {
         let legacy_availability_path = env_path_or("GARENA_PATH", "data/garena_availability.json");
         if legacy_availability_path.exists() {

@@ -131,6 +131,55 @@ pub fn search_fcmhub_tool(state: &mut State, args: &Value) -> Value {
     })
 }
 
+fn fallback_sqlite_search(
+    state: &State,
+    player_name: Option<&str>,
+    position: Option<&str>,
+    min_ovr: Option<i32>,
+    max_ovr: Option<i32>,
+    sort_by: Option<&str>,
+    limit: usize,
+) -> Vec<Card> {
+    let name_q = player_name.map(fold).filter(|s| !s.is_empty());
+    let intent_query = format!("{} {}", player_name.unwrap_or(""), position.unwrap_or(""));
+    let intent = parse_intent(state, &intent_query);
+    let mut matches: Vec<Card> = state
+        .cards
+        .iter()
+        .filter(|c| {
+            let name_ok = match &name_q {
+                Some(q) => {
+                    let full = fold(&format!("{} {}", c.name, c.season));
+                    full.contains(q) || fold(&c.id).contains(q)
+                }
+                None => true,
+            };
+            let pos_ok = position.map(|p| matches_position(c, p)).unwrap_or(true);
+            let min_ok = min_ovr.map(|m| c.ovr >= m).unwrap_or(true);
+            let max_ok = max_ovr.map(|m| c.ovr <= m).unwrap_or(true);
+            name_ok && pos_ok && min_ok && max_ok
+        })
+        .cloned()
+        .collect();
+
+    matches.sort_by(|a, b| {
+        let primary = match sort_by.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("pace" | "speed") => b.stats.pace.cmp(&a.stats.pace),
+            Some("shooting" | "finishing") => b.stats.shooting.cmp(&a.stats.shooting),
+            Some("passing") => b.stats.passing.cmp(&a.stats.passing),
+            Some("dribbling") => b.stats.dribbling.cmp(&a.stats.dribbling),
+            Some("defending") => b.stats.defending.cmp(&a.stats.defending),
+            Some("physical") => b.stats.physical.cmp(&a.stats.physical),
+            _ => b.ovr.cmp(&a.ovr),
+        };
+        primary
+            .then_with(|| b.ovr.cmp(&a.ovr))
+            .then_with(|| score_ai(b, &intent).partial_cmp(&score_ai(a, &intent)).unwrap_or(std::cmp::Ordering::Equal))
+    });
+    matches.truncate(limit);
+    matches
+}
+
 pub fn search_live_players_tool(state: &mut State, args: &Value) -> Value {
     let player_name = args.get("player_name").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
     let position =
@@ -139,43 +188,53 @@ pub fn search_live_players_tool(state: &mut State, args: &Value) -> Value {
     let max_ovr = args.get("max_ovr").and_then(|v| v.as_i64()).map(|v| v as i32);
     let sort_by = args.get("sort_by").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
     let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(6).clamp(1, 10) as usize;
-
-    let live_cards =
-        match crate::renderz::search_live_players(player_name, position.as_deref(), min_ovr, max_ovr, sort_by, limit) {
-            Ok(list) => list,
-            Err(e) => {
-                return json!({
-                    "ok": false,
-                    "source": "renderz_live_api",
-                    "error": crate::text::redact(&e.to_string()),
-                    "note": "Không gọi được RenderZ API lúc này. Không bịa chỉ số."
-                });
-            }
-        };
-
     let intent_query = format!("{} {}", player_name.unwrap_or(""), position.as_deref().unwrap_or(""));
     let intent = parse_intent(state, &intent_query);
-    let mut out_cards = Vec::new();
-    for live in live_cards {
-        let _ = store_card(state, live.card.clone());
-        let mut item = card_tool_json(state, &live.card, &intent);
-        if let Some(coins) = live.market_price_coins {
-            item["market_price_coins"] = json!(coins);
-        }
-        out_cards.push(item);
-    }
 
-    json!({
-        "ok": !out_cards.is_empty(),
-        "source": "renderz_live_api",
-        "player_name": player_name,
-        "position": position,
-        "min_ovr": min_ovr,
-        "max_ovr": max_ovr,
-        "sort_by": sort_by.unwrap_or("ovr"),
-        "cards": out_cards,
-        "note": "Dữ liệu lấy trực tiếp từ RenderZ FC Mobile API (chỉ số thật mới nhất). Giá market_price_coins là coin thị trường tham khảo; còn đổi mảnh được ở Garena hay không chỉ kết luận từ trường garena đã xác nhận."
-    })
+    match crate::renderz::search_live_players(player_name, position.as_deref(), min_ovr, max_ovr, sort_by, limit) {
+        Ok(live_cards) => {
+            let mut out_cards = Vec::new();
+            for live in live_cards {
+                let _ = store_card(state, live.card.clone());
+                let mut item = card_tool_json(state, &live.card, &intent);
+                if let Some(coins) = live.market_price_coins {
+                    item["market_price_coins"] = json!(coins);
+                }
+                out_cards.push(item);
+            }
+            json!({
+                "ok": !out_cards.is_empty(),
+                "source": "renderz_live_api",
+                "player_name": player_name,
+                "position": position,
+                "min_ovr": min_ovr,
+                "max_ovr": max_ovr,
+                "sort_by": sort_by.unwrap_or("ovr"),
+                "cards": out_cards,
+                "note": "Dữ liệu lấy trực tiếp từ RenderZ FC Mobile API (chỉ số thật mới nhất). Giá market_price_coins là coin thị trường tham khảo; còn đổi mảnh được ở Garena hay không chỉ kết luận từ trường garena đã xác nhận."
+            })
+        }
+        Err(e) => {
+            let err_str = crate::text::redact(&e.to_string());
+            crate::log_warn!("search_live_players API lỗi ({}), chuyển sang kho SQLite đã đồng bộ", err_str);
+            let cached =
+                fallback_sqlite_search(state, player_name, position.as_deref(), min_ovr, max_ovr, sort_by, limit);
+            let out_cards: Vec<Value> = cached.iter().map(|c| card_tool_json(state, c, &intent)).collect();
+            json!({
+                "ok": !out_cards.is_empty(),
+                "fallback": true,
+                "source": "local_sqlite_synced",
+                "live_api_error": err_str,
+                "player_name": player_name,
+                "position": position,
+                "min_ovr": min_ovr,
+                "max_ovr": max_ovr,
+                "sort_by": sort_by.unwrap_or("ovr"),
+                "cards": out_cards,
+                "note": "RenderZ API trực tiếp bị chặn trên máy chủ hiện tại nên kết quả lấy từ kho thẻ thật FC Mobile 27 đã đồng bộ trong SQLite. Chỉ số là dữ liệu thật từ RenderZ; trạng thái đổi mảnh Garena chỉ kết luận theo trường garena."
+            })
+        }
+    }
 }
 
 pub fn execute_ai_tool(state: &mut State, name: &str, args: &Value) -> Value {
@@ -295,5 +354,38 @@ mod tests {
         let v = execute_ai_tool(&mut state, "get_card", &json!({"query": "Nobody"}));
         assert_eq!(v["ok"], false);
         assert_eq!(execute_ai_tool(&mut state, "nope", &json!({}))["ok"], false);
+    }
+
+    #[test]
+    fn fallback_sqlite_search_filters_and_sorts() {
+        let mut fast = sample_card();
+        fast.id = "fast".into();
+        fast.name = "Mbappé".into();
+        fast.ovr = 123;
+        fast.stats.pace = 170;
+
+        let mut strong = sample_card();
+        strong.id = "strong".into();
+        strong.name = "Haaland".into();
+        strong.ovr = 124;
+        strong.stats.pace = 155;
+
+        let mut cb = sample_card();
+        cb.id = "cb".into();
+        cb.name = "Maldini".into();
+        cb.position = "CB".into();
+        cb.ovr = 124;
+
+        let state = State::for_test(vec![fast, strong, cb], HashMap::new());
+        let st_top = fallback_sqlite_search(&state, None, Some("ST"), None, None, None, 5);
+        assert_eq!(st_top.len(), 2);
+        assert_eq!(st_top[0].id, "strong");
+
+        let st_fast = fallback_sqlite_search(&state, None, Some("ST"), None, None, Some("pace"), 5);
+        assert_eq!(st_fast[0].id, "fast");
+
+        let mbappe = fallback_sqlite_search(&state, Some("Mbappe"), None, None, None, None, 5);
+        assert_eq!(mbappe.len(), 1);
+        assert_eq!(mbappe[0].id, "fast");
     }
 }

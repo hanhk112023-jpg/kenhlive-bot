@@ -50,6 +50,18 @@ fn main() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&card)?);
             return Ok(());
         }
+        if args[0] == "--sync-renderz" {
+            let per_pos = args.get(1).and_then(|s| s.parse::<usize>().ok()).unwrap_or(20);
+            let n = renderz::sync_live_catalog(&mut state, per_pos)?;
+            let seed_json = serde_json::to_string(&state.cards)?;
+            std::fs::write("data/seed_cards.json", seed_json)?;
+            println!(
+                "Đã đồng bộ {} thẻ thật từ RenderZ vào SQLite và data/seed_cards.json (tổng {} thẻ).",
+                n,
+                state.cards.len()
+            );
+            return Ok(());
+        }
         let text = args.join(" ");
         println!("{}", handler::handle_message(&mut state, 0, &text));
         return Ok(());
