@@ -17,8 +17,32 @@ Ví dụ nhắn tự nhiên:
 - `Ronaldo BDR có nên lấy không`
 - `hậu vệ phải tốt nhất dưới 3000 mảnh`
 - `so sánh Ronaldo với thẻ mẫu ST`
-- Gửi link thẻ FCMHub để bot nhập từng thẻ.
-- Admin có thể nhắn `xác nhận Ronaldo BDR còn đổi mảnh` để lưu trạng thái Garena.
+- `lưu Ronaldo vào yêu thích`, `danh sách yêu thích`, `bỏ yêu thích Ronaldo`, `so sánh yêu thích`.
+- Gửi link thẻ FCMHub để bot nhập từng thẻ, hoặc gửi ảnh chụp thẻ để AI đọc.
+- Dưới mỗi câu trả lời có thẻ, bot hiện nút bấm: ⭐ Yêu thích / 🔎 Phân tích.
+- Admin có thể nhắn `xác nhận Ronaldo BDR còn đổi mảnh` để lưu trạng thái Garena (cần đặt `ADMIN_CHAT_ID`; nhắn `/id` cho bot để biết chat id).
+
+## Cấu trúc mã nguồn
+
+`src/main.rs` chỉ còn điểm vào; logic nằm trong các module: `models`, `db` (SQLite), `text` (chuẩn hoá tiếng Việt, log, che bí mật), `intent` (hiểu câu hỏi), `scoring`, `render`, `answer`, `fcmhub`, `tools` + `llm` (AI), `handler`, `telegram`, `http`. Mỗi module có unit test riêng (`cargo test`).
+
+## Cấu hình (biến môi trường)
+
+Xem `.env.example`. Ngoài các biến AI/DB có sẵn:
+
+| Biến | Ý nghĩa |
+| --- | --- |
+| `ADMIN_CHAT_ID` | Chỉ chat này được `xác nhận ... đổi mảnh`. **Nếu không đặt, không ai trên Telegram xác nhận được** (CLI cục bộ vẫn dùng được). |
+| `RATE_LIMIT_PER_MIN` | Số tin tối đa mỗi phút mỗi chat (mặc định 10, `0` = tắt, admin được miễn). |
+| `AI_TIMEOUT_SECS` | Timeout gọi AI (mặc định 90s). |
+| `TELEGRAM_API_BASE` | Trỏ tới máy chủ Telegram giả khi kiểm thử (mặc định `https://api.telegram.org`). |
+
+## Độ tin cậy
+
+- Mọi HTTP có timeout; `getUpdates` lỗi thì tự thử lại với backoff 1→60s; một tin gây lỗi không làm sập bot.
+- Token bot/API key được che (`***`) trong mọi log (lỗi `ureq` vốn chứa nguyên URL kèm token).
+- AI lỗi tạm thời được thử lại 1 lần; lỗi liên tiếp 3 lần thì bot dùng AI nội bộ 60 giây (circuit breaker) thay vì bắt người dùng chờ timeout.
+- SQLite dùng một kết nối chung; history chỉ `INSERT` từng dòng, thẻ import được `UPSERT` từng thẻ (trước đây mỗi tin nhắn xoá-ghi lại toàn bộ bảng).
 
 ## Dữ liệu
 
@@ -63,6 +87,16 @@ cargo test
 Workflow `.github/workflows/bot.yml` chạy bot bằng long polling, có `concurrency` để chỉ một tiến trình bot hoạt động, build release, chạy tối đa khoảng 340 phút mỗi lượt và lịch chạy lại mỗi 30 phút để lượt sau nối tiếp khi lượt trước kết thúc. SQLite được khôi phục/lưu bằng Actions cache để giữ history, thẻ đã import, trạng thái Garena và offset Telegram.
 
 Cần tạo GitHub Secrets trong repo: `TELEGRAM_BOT_TOKEN`, `NVIDIA_API_KEY`, và tuỳ chọn `ADMIN_CHAT_ID`. Không commit token vào repo. GitHub Actions không phải máy chủ 24/7 tuyệt đối: lịch cron có thể trễ và job bị giới hạn thời gian, nên thiết kế này là vòng chạy nối tiếp tốt nhất trên Actions, không bảo đảm không có khoảng hở ngắn.
+
+## Chạy 24/7 bằng Docker (khuyên dùng nếu có VPS)
+
+```bash
+cp .env.example .env   # điền TELEGRAM_BOT_TOKEN, ADMIN_CHAT_ID, NVIDIA_API_KEY
+docker compose up -d --build
+docker compose logs -f
+```
+
+SQLite nằm trong volume `bot-data` nên không mất dữ liệu khi cập nhật bot.
 
 ## AI tools và FCMHub
 

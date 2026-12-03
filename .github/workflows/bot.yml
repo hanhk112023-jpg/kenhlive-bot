@@ -43,7 +43,7 @@ jobs:
             bot-sqlite-
 
       - name: Build bot
-        run: cargo build --release
+        run: cargo build --release --locked
 
       - name: Run bot
         env:
@@ -53,7 +53,19 @@ jobs:
           AI_THINKING_MODE: auto
           DB_PATH: data/bot.sqlite3
         run: |
-          timeout 20400s ./target/release/fcmhub-telegram-rust || true
+          if [ -z "$TELEGRAM_BOT_TOKEN" ]; then
+            echo "::error::Thiếu secret TELEGRAM_BOT_TOKEN (Settings → Secrets and variables → Actions)"
+            exit 1
+          fi
+          # Hết giờ (exit 124) là bình thường: lượt cron kế tiếp sẽ nối tiếp.
+          # Mọi mã thoát khác (crash, token sai...) được báo rõ thay vì bị nuốt bằng `|| true`.
+          code=0
+          timeout --signal=TERM 20400s ./target/release/fcmhub-telegram-rust || code=$?
+          echo "Bot thoát với mã $code"
+          if [ "$code" -ne 0 ] && [ "$code" -ne 124 ] && [ "$code" -ne 143 ]; then
+            echo "::error::Bot dừng bất thường (mã $code)"
+            exit "$code"
+          fi
 
       - name: Save bot state
         if: always()
