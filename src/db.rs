@@ -418,8 +418,11 @@ pub fn load_state() -> Result<State> {
     let api_key = env_nonempty("NVIDIA_API_KEY")
         .or_else(|| env_nonempty("AI_API_KEY"))
         .or_else(|| env_nonempty("OPENAI_API_KEY"));
-    if let Some(key) = &api_key {
-        crate::text::register_secret(key);
+    if let Some(raw) = &api_key {
+        crate::text::register_secret(raw);
+        for key in raw.split([',', ';', '\n']).map(str::trim).filter(|s| !s.is_empty()) {
+            crate::text::register_secret(key);
+        }
     }
     let ai = AiConfig {
         api_key,

@@ -379,8 +379,8 @@ fn handle_message_update(
     }
     let Some(chat_id) = message.get("chat").and_then(|c| c.get("id")).and_then(|v| v.as_i64()) else { return };
     if chat_id > 0 && cleared_menu.insert(chat_id) {
-        // Gỡ nút WebApp gắn riêng cho từng cuộc trò chuyện (nếu bản bot cũ từng cài).
-        let _ = tg_call(token, "setChatMenuButton", json!({"chat_id": chat_id, "menu_button": {"type": "default"}}));
+        // Ghi đè nút WebApp của BotFather trong từng cuộc trò chuyện (kết hợp deleteMyCommands để ẩn nút).
+        let _ = tg_call(token, "setChatMenuButton", json!({"chat_id": chat_id, "menu_button": {"type": "commands"}}));
     }
     let text = message.get("text").or_else(|| message.get("caption")).and_then(|v| v.as_str()).unwrap_or("");
     let image_src = extract_image_source(message);

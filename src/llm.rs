@@ -71,16 +71,35 @@ fn vision_model(state: &State) -> String {
         .unwrap_or_else(|| state.ai.reasoning_model.clone())
 }
 
-/// Gọi chat/completions, thử lại 1 lần với lỗi tạm thời. Ghi log lý do lỗi (đã che API key).
+fn api_keys(state: &State) -> Vec<&str> {
+    state
+        .ai
+        .api_key
+        .as_deref()
+        .map(|raw| raw.split([',', ';', '\n']).map(str::trim).filter(|s| !s.is_empty()).collect())
+        .unwrap_or_default()
+}
+
+static ACTIVE_KEY_IDX: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Gọi chat/completions; nếu cấu hình nhiều key (ngăn cách bằng dấu phẩy) sẽ tự xoay sang key dự phòng khi bị 401/403/429/5xx.
 pub fn post_llm(state: &State, body: &Value) -> Option<Value> {
-    let api_key = state.ai.api_key.as_ref()?;
+    let keys = api_keys(state);
+    if keys.is_empty() {
+        return None;
+    }
     let url = format!("{}/chat/completions", state.ai.base_url.trim_end_matches('/'));
-    for attempt in 0..2 {
+    let start = ACTIVE_KEY_IDX.load(Ordering::Relaxed) % keys.len();
+    let max_attempts = if keys.len() > 1 { keys.len() } else { 2 };
+    for attempt in 0..max_attempts {
+        let key_idx = (start + attempt) % keys.len();
+        let api_key = keys[key_idx];
         let result =
             llm_agent().post(&url).set("Authorization", &format!("Bearer {}", api_key)).send_json(body.clone());
         match result {
             Ok(resp) => match resp.into_json::<Value>() {
                 Ok(v) => {
+                    ACTIVE_KEY_IDX.store(key_idx, Ordering::Relaxed);
                     record_success();
                     return Some(v);
                 }
@@ -91,10 +110,15 @@ pub fn post_llm(state: &State, body: &Value) -> Option<Value> {
                 }
             },
             Err(e) => {
-                let retry = attempt == 0 && is_retryable(&e);
                 let service_err = is_service_failure(&e);
-                log_warn!("AI gọi lỗi (lần {}): {}", attempt + 1, describe_error(e));
-                if retry {
+                let retry_same_key = keys.len() == 1 && attempt == 0 && is_retryable(&e);
+                let try_next_key = keys.len() > 1 && attempt + 1 < keys.len() && service_err;
+                log_warn!("AI gọi lỗi (key #{}, lần {}): {}", key_idx + 1, attempt + 1, describe_error(e));
+                if try_next_key {
+                    ACTIVE_KEY_IDX.store((key_idx + 1) % keys.len(), Ordering::Relaxed);
+                    continue;
+                }
+                if retry_same_key {
                     std::thread::sleep(std::time::Duration::from_secs(2));
                     continue;
                 }
