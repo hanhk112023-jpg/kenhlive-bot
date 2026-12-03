@@ -7,7 +7,7 @@ use crate::text::{now_ts, register_secret};
 use crate::{log_error, log_info, log_warn};
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Read;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::time::Duration;
@@ -367,11 +367,21 @@ fn handle_callback(state: &mut State, token: &str, cb: &Value, limiter: &mut Rat
 
 // ───────────────────────── vòng lặp chính ─────────────────────────
 
-fn handle_message_update(state: &mut State, token: &str, message: &Value, limiter: &mut RateLimiter) {
+fn handle_message_update(
+    state: &mut State,
+    token: &str,
+    message: &Value,
+    limiter: &mut RateLimiter,
+    cleared_menu: &mut HashSet<i64>,
+) {
     if message.get("from").and_then(|f| f.get("is_bot")).and_then(|v| v.as_bool()) == Some(true) {
         return;
     }
     let Some(chat_id) = message.get("chat").and_then(|c| c.get("id")).and_then(|v| v.as_i64()) else { return };
+    if chat_id > 0 && cleared_menu.insert(chat_id) {
+        // Gỡ nút WebApp gắn riêng cho từng cuộc trò chuyện (nếu bản bot cũ từng cài).
+        let _ = tg_call(token, "setChatMenuButton", json!({"chat_id": chat_id, "menu_button": {"type": "default"}}));
+    }
     let text = message.get("text").or_else(|| message.get("caption")).and_then(|v| v.as_str()).unwrap_or("");
     let image_src = extract_image_source(message);
     if text.trim().is_empty() && image_src.is_none() {
@@ -404,11 +414,17 @@ fn handle_message_update(state: &mut State, token: &str, message: &Value, limite
     }
 }
 
-fn process_update(state: &mut State, token: &str, update: &Value, limiter: &mut RateLimiter) {
+fn process_update(
+    state: &mut State,
+    token: &str,
+    update: &Value,
+    limiter: &mut RateLimiter,
+    cleared_menu: &mut HashSet<i64>,
+) {
     if let Some(cb) = update.get("callback_query") {
         handle_callback(state, token, cb, limiter);
     } else if let Some(message) = update.get("message").or_else(|| update.get("edited_message")) {
-        handle_message_update(state, token, message, limiter);
+        handle_message_update(state, token, message, limiter, cleared_menu);
     }
 }
 
@@ -425,9 +441,11 @@ pub fn run_telegram(state: &mut State, token: &str) -> Result<()> {
         if state.admin_chat_id.is_some() { "đã cấu hình" } else { "chưa cấu hình" }
     );
     let _ = tg_call(token, "deleteWebhook", json!({"drop_pending_updates": false}));
-    // Xoá menu lệnh `/` nếu từng cài trước đó để người dùng trò chuyện hoàn toàn tự nhiên.
+    // Xoá menu lệnh `/` và nút WebApp mặc định nếu từng cài trước đó.
     let _ = tg_call(token, "deleteMyCommands", json!({}));
+    let _ = tg_call(token, "setChatMenuButton", json!({"menu_button": {"type": "default"}}));
     let mut limiter = RateLimiter::from_env();
+    let mut cleared_menu: HashSet<i64> = HashSet::new();
     let mut offset: i64 = state.telegram_offset;
     let mut backoff = 1u64;
     loop {
@@ -456,7 +474,9 @@ pub fn run_telegram(state: &mut State, token: &str) -> Result<()> {
         for update in updates {
             let id = update.get("update_id").and_then(|v| v.as_i64());
             // Một tin lỗi (panic) không được làm sập cả bot.
-            let outcome = catch_unwind(AssertUnwindSafe(|| process_update(state, token, &update, &mut limiter)));
+            let outcome = catch_unwind(AssertUnwindSafe(|| {
+                process_update(state, token, &update, &mut limiter, &mut cleared_menu)
+            }));
             if outcome.is_err() {
                 log_error!("lỗi nội bộ khi xử lý update {:?}, bỏ qua", id);
             }

@@ -181,8 +181,6 @@ fn fallback_plain_call(
     let mut body = json!({
         "model": model,
         "messages": fallback_messages,
-        "temperature": 0.6,
-        "top_p": 0.95,
         "max_tokens": configured_max_tokens(),
     });
     if disable_thinking {
