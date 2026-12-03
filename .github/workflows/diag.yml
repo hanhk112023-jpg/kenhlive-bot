@@ -1,0 +1,18 @@
+name: Diag
+on: workflow_dispatch
+jobs:
+  net:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "=== curl renderz API ==="
+          curl -sS -i -m 15 -A "Mozilla/5.0" -H "Accept: application/json" "https://renderz.app/api/search/23?v=1&q=K66urVZKzkwtLchJVbJSM7KyUoq2U8rLyiwuUbKCipV0lPLz04pTSzLLUnNzcxJLMotLs7PSU1KTFZRiAQA" | head -c 600
+          echo ""
+          echo "=== curl4 renderz API with Chrome UA ==="
+          curl -4 -sS -i -m 15 -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" -H "Accept: application/json" -H "Referer: https://renderz.app/players" "https://renderz.app/api/search/23?v=1&q=K66urVZKzkwtLchJVbJSM7KyUoq2U8rLyiwuUbKCipV0lPLz04pTSzLLUnNzcxJLMotLs7PSU1KTFZRiAQA" | head -c 600
+          echo ""
+          echo "=== curl renderz /players/__data.json ==="
+          curl -4 -sS -i -m 15 -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36" "https://renderz.app/players/__data.json" | head -c 500
+          echo ""
+          echo "=== curl fcmhub ==="
+          curl -4 -sS -i -m 15 -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36" "https://vn.fcmhub.com/players?view=table&position=ST" | head -c 400
