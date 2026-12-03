@@ -98,6 +98,7 @@ name = "fcmhub-telegram-rust"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "flate2",
  "rusqlite",
  "serde",
  "serde_json",

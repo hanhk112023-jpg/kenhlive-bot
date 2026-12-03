@@ -127,12 +127,60 @@ pub fn search_fcmhub_tool(state: &mut State, args: &Value) -> Value {
         "imported_ids": imported,
         "errors": errors,
         "cards": cards.iter().map(|c| card_tool_json(state, c, &intent)).collect::<Vec<_>>(),
-        "note": "Dữ liệu FCMHub là tham khảo. Garena exchangeability không suy từ FCMHub."
+        "note": "Dữ liệu FCMHub là tham khảo. Nếu FCMHub bị chặn, hãy gọi search_live_players để tìm dữ liệu trực tiếp từ RenderZ API."
+    })
+}
+
+pub fn search_live_players_tool(state: &mut State, args: &Value) -> Value {
+    let player_name = args.get("player_name").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
+    let position =
+        args.get("position").and_then(|v| v.as_str()).map(|s| s.trim().to_uppercase()).filter(|s| !s.is_empty());
+    let min_ovr = args.get("min_ovr").and_then(|v| v.as_i64()).map(|v| v as i32);
+    let max_ovr = args.get("max_ovr").and_then(|v| v.as_i64()).map(|v| v as i32);
+    let sort_by = args.get("sort_by").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
+    let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(6).clamp(1, 10) as usize;
+
+    let live_cards =
+        match crate::renderz::search_live_players(player_name, position.as_deref(), min_ovr, max_ovr, sort_by, limit) {
+            Ok(list) => list,
+            Err(e) => {
+                return json!({
+                    "ok": false,
+                    "source": "renderz_live_api",
+                    "error": crate::text::redact(&e.to_string()),
+                    "note": "Không gọi được RenderZ API lúc này. Không bịa chỉ số."
+                });
+            }
+        };
+
+    let intent_query = format!("{} {}", player_name.unwrap_or(""), position.as_deref().unwrap_or(""));
+    let intent = parse_intent(state, &intent_query);
+    let mut out_cards = Vec::new();
+    for live in live_cards {
+        let _ = store_card(state, live.card.clone());
+        let mut item = card_tool_json(state, &live.card, &intent);
+        if let Some(coins) = live.market_price_coins {
+            item["market_price_coins"] = json!(coins);
+        }
+        out_cards.push(item);
+    }
+
+    json!({
+        "ok": !out_cards.is_empty(),
+        "source": "renderz_live_api",
+        "player_name": player_name,
+        "position": position,
+        "min_ovr": min_ovr,
+        "max_ovr": max_ovr,
+        "sort_by": sort_by.unwrap_or("ovr"),
+        "cards": out_cards,
+        "note": "Dữ liệu lấy trực tiếp từ RenderZ FC Mobile API (chỉ số thật mới nhất). Giá market_price_coins là coin thị trường tham khảo; còn đổi mảnh được ở Garena hay không chỉ kết luận từ trường garena đã xác nhận."
     })
 }
 
 pub fn execute_ai_tool(state: &mut State, name: &str, args: &Value) -> Value {
     match name {
+        "search_live_players" => search_live_players_tool(state, args),
         "search_cards" => search_cards_tool(state, args),
         "search_fcmhub" => search_fcmhub_tool(state, args),
         "get_card" => {
@@ -155,9 +203,72 @@ pub fn execute_ai_tool(state: &mut State, name: &str, args: &Value) -> Value {
 
 pub fn ai_tools() -> Value {
     json!([
-        {"type": "function", "function": {"name": "search_cards", "description": "Tìm thẻ trong SQLite nội bộ theo câu hỏi, vị trí, khoảng OVR, ngân sách mảnh và trạng thái Garena đã xác nhận. Luôn gọi trước khi trả lời về thẻ/cầu thủ.", "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "position": {"type": "string"}, "min_ovr": {"type": "integer"}, "max_ovr": {"type": "integer"}, "max_shards": {"type": "integer"}, "garena_only": {"type": "boolean"}, "limit": {"type": "integer"}}, "required": ["query"]}}},
-        {"type": "function", "function": {"name": "search_fcmhub", "description": "Đọc trang FCMHub VN công khai để tìm/import thẻ khi SQLite thiếu dữ liệu. FCMHub không có API công khai đã xác nhận; kết quả chỉ là tham khảo và Garena phải xác nhận riêng.", "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "position": {"type": "string"}, "min_ovr": {"type": "integer"}, "url": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["query"]}}},
-        {"type": "function", "function": {"name": "get_card", "description": "Lấy chi tiết một thẻ đã có trong SQLite theo tên hoặc id.", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}}
+        {
+            "type": "function",
+            "function": {
+                "name": "search_live_players",
+                "description": "Gọi API RenderZ FC Mobile trực tiếp (dữ liệu thật mới nhất) để tìm cầu thủ/thẻ theo tên (tiếng Anh/không dấu, vd: 'Mbappe', 'Ronaldo', 'Gullit'), vị trí (ST, LW, RW, CAM, CM, CDM, CB, LB, RB, GK), khoảng OVR, và tiêu chí sắp xếp (ovr, pace, shooting, passing, dribbling, defending, physical). LUÔN ưu tiên gọi công cụ này khi người dùng hỏi top thẻ hiện tại, tìm cầu thủ bất kỳ hoặc so sánh thẻ mới.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "player_name": {"type": "string", "description": "Tên cầu thủ cần tìm (để trống nếu chỉ lọc theo vị trí/OVR)."},
+                        "position": {"type": "string", "description": "Vị trí: ST, CF, LW, RW, CAM, CM, CDM, CB, LB, RB, GK."},
+                        "min_ovr": {"type": "integer"},
+                        "max_ovr": {"type": "integer"},
+                        "sort_by": {"type": "string", "enum": ["ovr", "pace", "shooting", "passing", "dribbling", "defending", "physical"]},
+                        "limit": {"type": "integer", "description": "Số lượng thẻ cần lấy (1-10, mặc định 6)."}
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "search_cards",
+                "description": "Tìm thẻ đã lưu trong SQLite nội bộ (đặc biệt khi người dùng hỏi thẻ đã xác nhận còn đổi mảnh ở Garena hoặc lọc theo ngân sách mảnh đã nhập).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string"},
+                        "position": {"type": "string"},
+                        "min_ovr": {"type": "integer"},
+                        "max_ovr": {"type": "integer"},
+                        "max_shards": {"type": "integer"},
+                        "garena_only": {"type": "boolean"},
+                        "limit": {"type": "integer"}
+                    },
+                    "required": ["query"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "search_fcmhub",
+                "description": "Đọc một trang link thẻ FCMHub VN cụ thể khi người dùng đưa URL vn.fcmhub.com (có thể bị Cloudflare chặn; nếu lỗi hãy dùng search_live_players).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string"},
+                        "url": {"type": "string"},
+                        "limit": {"type": "integer"}
+                    },
+                    "required": ["query"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "get_card",
+                "description": "Lấy chi tiết một thẻ đã có trong SQLite nội bộ theo tên hoặc id.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"query": {"type": "string"}},
+                    "required": ["query"]
+                }
+            }
+        }
     ])
 }
 

@@ -374,6 +374,14 @@ fn seed_ronaldo_card() -> Card {
 pub fn load_state() -> Result<State> {
     let db_path = env_path_or("DB_PATH", "data/bot.sqlite3");
     let conn = open_db(&db_path)?;
+    // Dọn các thẻ giả "Mẫu ..." từ bản đóng gói cũ để AI luôn tìm dữ liệu thật qua API.
+    let _ = conn.execute_batch(
+        "DELETE FROM playstyles WHERE card_id LIKE 'sample-%';
+         DELETE FROM traits WHERE card_id LIKE 'sample-%';
+         DELETE FROM alt_positions WHERE card_id LIKE 'sample-%';
+         DELETE FROM availability WHERE card_id LIKE 'sample-%';
+         DELETE FROM cards WHERE id LIKE 'sample-%';",
+    );
     let mut cards = load_cards_db(&conn)?;
     let mut availability = load_availability_db(&conn)?;
     if cards.is_empty() {

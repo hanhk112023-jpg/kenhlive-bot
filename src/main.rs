@@ -24,6 +24,7 @@ mod intent;
 mod llm;
 mod models;
 mod render;
+mod renderz;
 mod scoring;
 mod telegram;
 mod text;

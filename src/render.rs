@@ -11,12 +11,17 @@ pub fn format_card(state: &State, card: &Card) -> String {
     };
     let traits = if card.traits.is_empty() { "chưa rõ".to_string() } else { card.traits.join(", ") };
     let weak = weakness(card).map(|w| format!(" ({})", w)).unwrap_or_default();
+    let shards_label = if card.shards > 0 {
+        format!("{} mảnh", format_shards(card.shards))
+    } else {
+        "chưa rõ giá mảnh".to_string()
+    };
     format!(
-        "{} ({}) · OVR {} · {} mảnh\n- PlayStyle: {}\n- Kỹ năng ẩn: {}\n- Sao: {}★/{}★\n- Tốc độ {} · Rê {} · Thể chất {} · Đánh đầu {} · Thể lực {}{}\n- {}",
+        "{} ({}) · OVR {} · {}\n- PlayStyle: {}\n- Kỹ năng ẩn: {}\n- Sao: {}★/{}★\n- Tốc độ {} · Rê {} · Thể chất {} · Đánh đầu {} · Thể lực {}{}\n- {}",
         card.name,
         card.season,
         card.ovr,
-        format_shards(card.shards),
+        shards_label,
         playstyles,
         traits,
         card.skill_moves,
