@@ -56,3 +56,14 @@ Có thể đổi model bằng `AI_MODEL` và `AI_REASONING_MODEL`, đổi endpoi
 ```bash
 cargo test
 ```
+
+
+## Chạy 24/7 trên GitHub Actions
+
+Workflow `.github/workflows/bot.yml` chạy bot bằng long polling, có `concurrency` để chỉ một tiến trình bot hoạt động, build release, chạy tối đa khoảng 340 phút mỗi lượt và lịch chạy lại mỗi 30 phút để lượt sau nối tiếp khi lượt trước kết thúc. SQLite được khôi phục/lưu bằng Actions cache để giữ history, thẻ đã import, trạng thái Garena và offset Telegram.
+
+Cần tạo GitHub Secrets trong repo: `TELEGRAM_BOT_TOKEN`, `NVIDIA_API_KEY`, và tuỳ chọn `ADMIN_CHAT_ID`. Không commit token vào repo. GitHub Actions không phải máy chủ 24/7 tuyệt đối: lịch cron có thể trễ và job bị giới hạn thời gian, nên thiết kế này là vòng chạy nối tiếp tốt nhất trên Actions, không bảo đảm không có khoảng hở ngắn.
+
+## AI tools và FCMHub
+
+Bot nhận chat thường, câu hỏi FC Mobile và ảnh/caption. Khi bật NVIDIA, AI có công cụ `search_cards`, `get_card` và `search_fcmhub`. Prompt hệ thống yêu cầu AI gọi `search_cards` trước cho câu hỏi thẻ; nếu SQLite thiếu dữ liệu thì gọi `search_fcmhub` để đọc trang FCMHub VN công khai và import thẻ. FCMHub chưa có API công khai đã xác nhận, nên `search_fcmhub` là công cụ đọc web công khai, có thể bị chặn; AI phải báo chưa lấy được thay vì bịa chỉ số. Giá mảnh là tham khảo, còn đổi mảnh được hay không chỉ lấy từ trạng thái Garena đã xác nhận.

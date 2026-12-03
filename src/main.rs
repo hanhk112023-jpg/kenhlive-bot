@@ -83,6 +83,7 @@ struct State {
     db_path: PathBuf,
     admin_chat_id: Option<i64>,
     history: HashMap<String, Vec<ChatMessage>>,
+    telegram_offset: i64,
     ai: AiConfig,
 }
 
@@ -146,7 +147,11 @@ fn open_db(path: &PathBuf) -> Result<Connection> {
             content TEXT NOT NULL,
             ts INTEGER NOT NULL
         );
-        CREATE INDEX IF NOT EXISTS idx_history_chat_id ON history(chat_id, id);",
+        CREATE INDEX IF NOT EXISTS idx_history_chat_id ON history(chat_id, id);
+        CREATE TABLE IF NOT EXISTS meta (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );",
     )?;
     Ok(conn)
 }
@@ -267,6 +272,19 @@ fn save_history_db(conn: &mut Connection, history: &HashMap<String, Vec<ChatMess
     Ok(())
 }
 
+fn load_meta_i64(conn: &Connection, key: &str) -> i64 {
+    conn.query_row("SELECT value FROM meta WHERE key = ?1", params![key], |row| row.get::<_, String>(0))
+        .ok()
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(0)
+}
+
+fn save_telegram_offset(state: &State) -> Result<()> {
+    let conn = open_db(&state.db_path)?;
+    conn.execute("INSERT INTO meta (key, value) VALUES ('telegram_offset', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params![state.telegram_offset.to_string()])?;
+    Ok(())
+}
+
 fn seed_ronaldo_card() -> Card {
     Card {
         id: "fcmhub-30922856-ronaldo-bdr27".to_string(),
@@ -318,6 +336,7 @@ fn load_state() -> Result<State> {
         save_availability_db(&mut conn, &availability)?;
     }
     let history = load_history_db(&conn)?;
+    let telegram_offset = load_meta_i64(&conn, "telegram_offset");
     let admin_chat_id = env::var("ADMIN_CHAT_ID").ok().and_then(|v| v.parse::<i64>().ok());
     let ai = AiConfig {
         api_key: env::var("NVIDIA_API_KEY").ok().or_else(|| env::var("AI_API_KEY").ok()).or_else(|| env::var("OPENAI_API_KEY").ok()).filter(|v| !v.trim().is_empty()),
@@ -325,7 +344,7 @@ fn load_state() -> Result<State> {
         model: env::var("AI_MODEL").unwrap_or_else(|_| "nvidia/nemotron-3.5-super-vl-120b-a12b".to_string()),
         reasoning_model: env::var("AI_REASONING_MODEL").unwrap_or_else(|_| "nvidia/nemotron-3.5-super-vl-120b-a12b".to_string()),
     };
-    Ok(State { cards, availability, db_path, admin_chat_id, history, ai })
+    Ok(State { cards, availability, db_path, admin_chat_id, history, telegram_offset, ai })
 }
 
 fn save_cards(state: &State) -> Result<()> {
@@ -757,6 +776,215 @@ fn retrieved_context(state: &State, text: &str) -> String {
     cards.iter().map(|c| format_card(state, c)).collect::<Vec<_>>().join("\n\n")
 }
 
+
+fn is_card_question(state: &State, text: &str) -> bool {
+    let q = fold(text);
+    if !mentioned_cards(state, &q).is_empty() { return true; }
+    let keywords = ["fc mobile", "fcmhub", "cau thu", "ovr", "manh", "playstyle", "ky nang an", "tien dao", "hau ve", "tien ve", "trung ve", "thu mon", "garena", "doi manh", "the ", " st", " rw", " lw", " cam", " cm", " cdm", " cb", " rb", " lb", "gk", "ronaldo", "messi", "mbappe", "haaland", "kane", "salah", "son", "de bruyne"];
+    keywords.iter().any(|k| q.contains(k))
+}
+
+fn card_tool_json(state: &State, card: &Card, intent: &Intent) -> Value {
+    json!({
+        "id": card.id,
+        "name": card.name,
+        "season": card.season,
+        "position": card.position,
+        "alt_positions": card.alt_positions,
+        "ovr": card.ovr,
+        "shards_reference_only": card.shards,
+        "playstyles": card.playstyles.iter().map(|p| json!({"name": p.name, "level": p.level})).collect::<Vec<_>>(),
+        "hidden_skills": card.traits,
+        "skill_moves": card.skill_moves,
+        "weak_foot": card.weak_foot,
+        "stats": {"pace": card.stats.pace, "shooting": card.stats.shooting, "passing": card.stats.passing, "dribbling": card.stats.dribbling, "defending": card.stats.defending, "physical": card.stats.physical, "heading": card.substats.heading, "stamina": card.substats.stamina},
+        "score": score_ai(card, intent),
+        "garena": state.availability.get(&card.id).map(|a| json!({"exchangeable": a.exchangeable, "note": a.note})).unwrap_or_else(|| json!({"exchangeable": null, "note": "chưa xác nhận ở Garena"})),
+        "formatted": format_card(state, card),
+        "source_url": card.source_url,
+        "data_source": card.data_source
+    })
+}
+
+fn search_cards_tool(state: &State, args: &Value) -> Value {
+    let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+    let mut intent = parse_intent(state, query);
+    if let Some(pos) = args.get("position").and_then(|v| v.as_str()) {
+        if !pos.trim().is_empty() { intent.position = pos.trim().to_uppercase(); }
+    }
+    if let Some(v) = args.get("min_ovr").and_then(|v| v.as_i64()) { intent.min_ovr = Some(v as i32); }
+    if let Some(v) = args.get("max_shards").and_then(|v| v.as_i64()) { intent.max_shards = Some(v); }
+    if let Some(v) = args.get("garena_only").and_then(|v| v.as_bool()) { intent.garena_only = v; }
+    let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(6).clamp(1, 10) as usize;
+    let mut cards = if !intent.mentioned.is_empty() && !fold(query).contains("tim") && !fold(query).contains("chon") {
+        intent.mentioned.clone()
+    } else {
+        recommend(state, &intent.position, intent.max_shards, intent.min_ovr, intent.garena_only, limit)
+    };
+    for m in &intent.mentioned {
+        if !cards.iter().any(|c| c.id == m.id) { cards.push(m.clone()); }
+    }
+    cards.sort_by(|a, b| score_ai(b, &intent).partial_cmp(&score_ai(a, &intent)).unwrap_or(std::cmp::Ordering::Equal));
+    cards.truncate(limit);
+    json!({
+        "ok": true,
+        "source": "local_sqlite",
+        "query": query,
+        "position": intent.position,
+        "min_ovr": intent.min_ovr,
+        "max_shards": intent.max_shards,
+        "garena_only": intent.garena_only,
+        "cards": cards.iter().map(|c| card_tool_json(state, c, &intent)).collect::<Vec<_>>(),
+        "note": "Giá mảnh là tham khảo. Trạng thái còn đổi mảnh được chỉ lấy từ trường garena đã xác nhận, không suy từ FCMHub."
+    })
+}
+
+fn url_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b' ' => out.push_str("%20"),
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+fn fcmhub_search_url(args: &Value) -> String {
+    if let Some(url) = args.get("url").and_then(|v| v.as_str()) {
+        if url.starts_with("https://vn.fcmhub.com/players/") || url.starts_with("https://fcmhub.com/players/") {
+            return url.to_string();
+        }
+    }
+    let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+    let intent = parse_intent(&State { cards: vec![], availability: HashMap::new(), db_path: PathBuf::from("z"), admin_chat_id: None, history: HashMap::new(), telegram_offset: 0, ai: AiConfig { api_key: None, base_url: String::new(), model: String::new(), reasoning_model: String::new() } }, query);
+    let position = args.get("position").and_then(|v| v.as_str()).map(|v| v.trim().to_uppercase()).filter(|v| !v.is_empty()).unwrap_or(intent.position);
+    let min_ovr = args.get("min_ovr").and_then(|v| v.as_i64()).map(|v| v as i32).or(intent.min_ovr);
+    let mut params = vec!["view=table".to_string(), "pageSize=24".to_string()];
+    if !position.is_empty() {
+        params.push(format!("position={}", url_encode(&position)));
+        params.push("mainPosition=1".to_string());
+    }
+    if let Some(v) = min_ovr {
+        params.push(format!("minOvr={}", v));
+        if fold(query).contains("123") { params.push("maxOvr=123".to_string()); }
+    }
+    if !query.trim().is_empty() {
+        params.push(format!("search={}", url_encode(query.trim())));
+    }
+    format!("https://vn.fcmhub.com/players?{}", params.join("&"))
+}
+
+fn extract_player_links(html: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut rest = html;
+    while let Some(idx) = rest.find("/players/") {
+        let tail = &rest[idx..];
+        let end = tail.find(|c: char| c == '"' || c == '\'' || c == '<' || c == ' ' || c == '&').unwrap_or(tail.len());
+        let path = &tail[..end];
+        let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
+        if parts.len() >= 3 && parts[0] == "players" && parts[1].chars().all(|c| c.is_ascii_digit()) {
+            let url = format!("https://vn.fcmhub.com/players/{}/{}", parts[1], parts[2]);
+            if !out.contains(&url) { out.push(url); }
+        }
+        rest = &tail[end.min(tail.len())..];
+        if rest.is_empty() { break; }
+    }
+    out
+}
+
+fn search_fcmhub_tool(state: &mut State, args: &Value) -> Value {
+    let url = fcmhub_search_url(args);
+    let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(3).clamp(1, 5) as usize;
+    let links = if url.contains("/players/") && !url.contains("?") {
+        vec![url.clone()]
+    } else {
+        match agent().get(&url).set("User-Agent", "Mozilla/5.0").call() {
+            Ok(resp) => match resp.into_string() {
+                Ok(html) => extract_player_links(&html),
+                Err(e) => return json!({"ok": false, "source": "fcmhub_web", "url": url, "error": e.to_string(), "note": "Không lấy được FCMHub lúc này. Không bịa chỉ số."}),
+            },
+            Err(e) => return json!({"ok": false, "source": "fcmhub_web", "url": url, "error": e.to_string(), "note": "Không lấy được FCMHub lúc này. Không bịa chỉ số."}),
+        }
+    };
+    if links.is_empty() {
+        return json!({"ok": false, "source": "fcmhub_web", "url": url, "error": "không thấy link thẻ trong trang kết quả", "note": "FCMHub không có API công khai đã xác nhận; công cụ này đọc trang web công khai và có thể bị chặn."});
+    }
+    let mut imported = Vec::new();
+    let mut errors = Vec::new();
+    for link in links.iter().take(limit) {
+        match import_card_url(link) {
+            Ok(card) => {
+                let id = card.id.clone();
+                if let Some(existing) = state.cards.iter_mut().find(|c| c.id == id) { *existing = card; } else { state.cards.push(card); }
+                imported.push(id);
+            }
+            Err(e) => errors.push(json!({"url": link, "error": e.to_string()})),
+        }
+    }
+    if !imported.is_empty() {
+        let _ = save_cards(state);
+    }
+    let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+    let intent = parse_intent(state, query);
+    let cards: Vec<Card> = state.cards.iter().filter(|c| imported.contains(&c.id)).cloned().collect();
+    json!({
+        "ok": !cards.is_empty(),
+        "source": "fcmhub_web_import",
+        "url": url,
+        "imported_ids": imported,
+        "errors": errors,
+        "cards": cards.iter().map(|c| card_tool_json(state, c, &intent)).collect::<Vec<_>>(),
+        "note": "Dữ liệu FCMHub là tham khảo. Garena exchangeability không suy từ FCMHub."
+    })
+}
+
+fn execute_ai_tool(state: &mut State, name: &str, args: &Value) -> Value {
+    match name {
+        "search_cards" => search_cards_tool(state, args),
+        "search_fcmhub" => search_fcmhub_tool(state, args),
+        "get_card" => {
+            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+            let q = fold(query);
+            let intent = parse_intent(state, query);
+            let cards: Vec<Card> = state.cards.iter().filter(|c| q.contains(&fold(&c.name)) || q.contains(&fold(&c.id))).cloned().collect();
+            json!({"ok": !cards.is_empty(), "source": "local_sqlite", "cards": cards.iter().map(|c| card_tool_json(state, c, &intent)).collect::<Vec<_>>()})
+        }
+        _ => json!({"ok": false, "error": "unknown tool"}),
+    }
+}
+
+fn ai_tools() -> Value {
+    json!([
+        {"type": "function", "function": {"name": "search_cards", "description": "Tìm thẻ trong SQLite nội bộ theo câu hỏi, vị trí, OVR tối thiểu, ngân sách mảnh và trạng thái Garena đã xác nhận. Luôn gọi trước khi trả lời về thẻ/cầu thủ.", "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "position": {"type": "string"}, "min_ovr": {"type": "integer"}, "max_shards": {"type": "integer"}, "garena_only": {"type": "boolean"}, "limit": {"type": "integer"}}, "required": ["query"]}}},
+        {"type": "function", "function": {"name": "search_fcmhub", "description": "Đọc trang FCMHub VN công khai để tìm/import thẻ khi SQLite thiếu dữ liệu. FCMHub không có API công khai đã xác nhận; kết quả chỉ là tham khảo và Garena phải xác nhận riêng.", "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "position": {"type": "string"}, "min_ovr": {"type": "integer"}, "url": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["query"]}}},
+        {"type": "function", "function": {"name": "get_card", "description": "Lấy chi tiết một thẻ đã có trong SQLite theo tên hoặc id.", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}}
+    ])
+}
+
+fn post_llm(state: &State, body: &Value) -> Option<Value> {
+    let api_key = state.ai.api_key.as_ref()?;
+    let url = format!("{}/chat/completions", state.ai.base_url.trim_end_matches('/'));
+    agent().post(&url).set("Authorization", &format!("Bearer {}", api_key)).send_json(body.clone()).ok()?.into_json().ok()
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
 fn nemotron_thinking_kwargs(model: &str, deep: bool) -> Option<Value> {
     if !model.contains("nemotron-3.5-super-vl") {
         return None;
@@ -771,50 +999,90 @@ fn nemotron_thinking_kwargs(model: &str, deep: bool) -> Option<Value> {
     }
 }
 
-fn llm_reply(state: &State, chat_id: i64, text: &str) -> Option<String> {
-    let api_key = state.ai.api_key.as_ref()?;
-    let context = retrieved_context(state, text);
+#[allow(dead_code)]
+fn llm_reply(state: &mut State, chat_id: i64, text: &str) -> Option<String> {
+    llm_reply_with_image(state, chat_id, text, None)
+}
+
+fn llm_reply_with_image(state: &mut State, chat_id: i64, text: &str, image_data_url: Option<&str>) -> Option<String> {
+    state.ai.api_key.as_ref()?;
+    let card_q = image_data_url.is_some() || is_card_question(state, text);
     let mut messages = vec![json!({
         "role": "system",
-        "content": "Bạn là AI phân tích FC Mobile trong bot Telegram. Chỉ dùng dữ liệu thẻ được cung cấp trong ngữ cảnh, không bịa chỉ số. Trả lời tiếng Việt, trình bày đủ OVR, mảnh, PlayStyle cấp 1/2/3, kỹ năng ẩn, sao, tốc độ, rê, thể chất, đánh đầu, thể lực. Tách giá mảnh tham khảo khỏi trạng thái Garena đã xác nhận. Cuối câu trả lời phải có phần Phán rõ nên lấy, đáng cân nhắc hay chưa nên chốt."
+        "content": "Bạn là trợ lý Telegram tiếng Việt. Chat thường thì trả lời trực tiếp, ngắn gọn và tự nhiên. Nếu câu hỏi về FC Mobile, thẻ, cầu thủ, FCMHub, Garena, OVR, mảnh, PlayStyle hoặc ảnh chụp thẻ, bạn bắt buộc dùng công cụ: gọi search_cards trước để lấy dữ liệu SQLite; nếu kết quả thiếu thẻ cần hỏi hoặc người dùng đưa link/tên chưa có, gọi search_fcmhub để đọc trang FCMHub VN công khai rồi dùng kết quả import. FCMHub không có API công khai đã xác nhận, nên search_fcmhub là công cụ đọc web công khai, có thể lỗi hoặc bị chặn; khi tool lỗi phải nói chưa lấy được và không bịa chỉ số. Chỉ dùng dữ liệu từ tool cho chỉ số, PlayStyle cấp 1/2/3, kỹ năng ẩn, sao, tốc độ, rê, thể chất, đánh đầu, thể lực. Giá mảnh là tham khảo; còn đổi mảnh được hay không chỉ kết luận từ trường garena đã xác nhận. Với câu hỏi thẻ, trình bày đủ OVR, mảnh, PlayStyle, kỹ năng ẩn, sao, tốc độ, rê, thể chất, đánh đầu, thể lực và kết thúc bằng Phán."
     })];
     for msg in recent_history(state, chat_id) {
         messages.push(json!({"role": msg.role, "content": msg.content}));
     }
-    messages.push(json!({
-        "role": "user",
-        "content": format!("Ngữ cảnh thẻ đã truy xuất:\n{}\n\nCâu hỏi hiện tại: {}", context, text)
-    }));
+    if let Some(image_url) = image_data_url {
+        messages.push(json!({
+            "role": "user",
+            "content": [
+                {"type": "text", "text": if text.trim().is_empty() { "Đọc ảnh này. Nếu là thẻ FC Mobile, trích xuất thông tin và phân tích; nếu không phải thẻ, mô tả ngắn." } else { text }},
+                {"type": "image_url", "image_url": {"url": image_url}}
+            ]
+        }));
+    } else {
+        messages.push(json!({"role": "user", "content": text}));
+    }
     let intent = parse_intent(state, text);
     let q = fold(text);
-    let deep = intent.analyze || intent.compare || q.contains("phan") || q.contains("so sanh");
-    let model = if deep {
-        &state.ai.reasoning_model
-    } else {
-        &state.ai.model
-    };
-    let url = format!("{}/chat/completions", state.ai.base_url.trim_end_matches('/'));
-    let mut body = json!({"model": model, "messages": messages, "temperature": 0.6, "top_p": 0.95, "max_tokens": 1400});
-    if let Some(kwargs) = nemotron_thinking_kwargs(model, deep) {
-        body["chat_template_kwargs"] = kwargs;
+    let deep = intent.analyze || intent.compare || q.contains("phan") || q.contains("so sanh") || image_data_url.is_some();
+    let model = if deep { state.ai.reasoning_model.clone() } else { state.ai.model.clone() };
+    for round in 0..4 {
+        let mut body = json!({"model": model, "messages": messages, "temperature": 0.6, "top_p": 0.95, "max_tokens": 1400, "tools": ai_tools(), "tool_choice": "auto"});
+        if round == 0 && card_q && image_data_url.is_none() {
+            body["tool_choice"] = json!({"type": "function", "function": {"name": "search_cards"}});
+        }
+        if let Some(kwargs) = nemotron_thinking_kwargs(&model, deep) {
+            body["chat_template_kwargs"] = kwargs;
+        }
+        let value = match post_llm(state, &body) {
+            Some(v) => v,
+            None => {
+                let mut fallback_messages = messages.clone();
+                fallback_messages.push(json!({"role": "user", "content": format!("Ngữ cảnh thẻ đã truy xuất:\n{}", retrieved_context(state, text))}));
+                let mut fallback_body = json!({"model": model, "messages": fallback_messages, "temperature": 0.6, "top_p": 0.95, "max_tokens": 1400});
+                if let Some(kwargs) = nemotron_thinking_kwargs(&model, deep) { fallback_body["chat_template_kwargs"] = kwargs; }
+                return post_llm(state, &fallback_body)?.get("choices")?.get(0)?.get("message")?.get("content")?.as_str().map(|s| s.to_string());
+            }
+        };
+        let message = value.get("choices")?.get(0)?.get("message")?.clone();
+        if let Some(tool_calls) = message.get("tool_calls").and_then(|v| v.as_array()) {
+            if !tool_calls.is_empty() {
+                messages.push(message.clone());
+                for call in tool_calls {
+                    let id = call.get("id").and_then(|v| v.as_str()).unwrap_or("tool_call");
+                    let name = call.get("function").and_then(|f| f.get("name")).and_then(|v| v.as_str()).unwrap_or("");
+                    let args_text = call.get("function").and_then(|f| f.get("arguments")).and_then(|v| v.as_str()).unwrap_or("{}");
+                    let args: Value = serde_json::from_str(args_text).unwrap_or_else(|_| json!({"query": text}));
+                    let result = execute_ai_tool(state, name, &args);
+                    messages.push(json!({"role": "tool", "tool_call_id": id, "content": result.to_string()}));
+                }
+                continue;
+            }
+        }
+        return message.get("content")?.as_str().map(|s| s.to_string());
     }
-    let value: Value = agent()
-        .post(&url)
-        .set("Authorization", &format!("Bearer {}", api_key))
-        .send_json(body)
-        .ok()?
-        .into_json()
-        .ok()?;
-    value.get("choices")?.get(0)?.get("message")?.get("content")?.as_str().map(|s| s.to_string())
+    None
 }
 
-fn ai_reply(state: &State, chat_id: i64, text: &str) -> String {
-    if let Some(reply) = llm_reply(state, chat_id, text) {
+fn ai_reply(state: &mut State, chat_id: i64, text: &str) -> String {
+    ai_reply_with_image(state, chat_id, text, None)
+}
+
+fn ai_reply_with_image(state: &mut State, chat_id: i64, text: &str, image_data_url: Option<&str>) -> String {
+    if let Some(reply) = llm_reply_with_image(state, chat_id, text, image_data_url) {
         if !reply.trim().is_empty() {
             return reply;
         }
     }
     let q = fold(text);
+    let pronoun_followup = (q.contains("con do") || q.contains("the do") || q.contains("con nay") || q.contains("no co nen") || q.contains("no ngon")) && last_mentioned_card(state, chat_id).is_some();
+    if image_data_url.is_none() && !is_card_question(state, text) && !pronoun_followup {
+        if q.contains("xin chao") || q.contains("chao") || q.len() < 3 { return help_text(); }
+        return "Mình chưa gọi được AI ngoài lúc này nên phần chat thường đang hạn chế. Bạn hỏi về FC Mobile/thẻ thì mình vẫn lọc bằng dữ liệu nội bộ; khi NVIDIA_API_KEY hoạt động, mình trả lời chat thường và gọi công cụ search thẻ/FCMHub.".to_string();
+    }
     let mut intent = parse_intent(state, text);
     if intent.mentioned.is_empty() && (q.contains("con do") || q.contains("the do") || q.contains("con nay") || q.contains("no co nen") || q.contains("no ngon")) {
         if let Some(card) = last_mentioned_card(state, chat_id) {
@@ -856,6 +1124,13 @@ fn extract_url(text: &str) -> Option<String> {
     text.split_whitespace().find(|w| w.starts_with("https://vn.fcmhub.com/players/") || w.starts_with("https://fcmhub.com/players/")).map(|s| s.trim_end_matches(|c| c == '.' || c == ',').to_string())
 }
 
+fn handle_message_media(state: &mut State, chat_id: i64, text: &str, image_data_url: Option<&str>) -> String {
+    let reply = handle_message_inner_media(state, chat_id, text, image_data_url);
+    push_history(state, chat_id, "user", if text.trim().is_empty() && image_data_url.is_some() { "[ảnh]" } else { text.trim() });
+    push_history(state, chat_id, "assistant", &reply);
+    reply
+}
+
 fn handle_message(state: &mut State, chat_id: i64, text: &str) -> String {
     let reply = handle_message_inner(state, chat_id, text);
     push_history(state, chat_id, "user", text.trim());
@@ -864,7 +1139,14 @@ fn handle_message(state: &mut State, chat_id: i64, text: &str) -> String {
 }
 
 fn handle_message_inner(state: &mut State, chat_id: i64, text: &str) -> String {
+    handle_message_inner_media(state, chat_id, text, None)
+}
+
+fn handle_message_inner_media(state: &mut State, chat_id: i64, text: &str, image_data_url: Option<&str>) -> String {
     let text = text.trim();
+    if image_data_url.is_some() {
+        return ai_reply_with_image(state, chat_id, text, image_data_url);
+    }
     if let Some(url) = extract_url(text) {
         return match import_card_url(&url) {
             Ok(card) => {
@@ -1120,23 +1402,70 @@ fn import_card_url(url: &str) -> Result<Card> {
 
 fn telegram_send(token: &str, chat_id: i64, text: &str) -> Result<()> {
     let url = format!("https://api.telegram.org/bot{}/sendMessage", token);
-    agent().post(&url).send_json(json!({"chat_id": chat_id, "text": text}))?;
+    let mut chunk = String::new();
+    for ch in text.chars() {
+        if chunk.chars().count() >= 3900 {
+            agent().post(&url).send_json(json!({"chat_id": chat_id, "text": chunk}))?;
+            chunk = String::new();
+        }
+        chunk.push(ch);
+    }
+    if !chunk.is_empty() {
+        agent().post(&url).send_json(json!({"chat_id": chat_id, "text": chunk}))?;
+    }
     Ok(())
 }
 
+fn telegram_photo_data_url(token: &str, message: &Value) -> Option<String> {
+    let photos = message.get("photo")?.as_array()?;
+    let file_id = photos.iter().max_by_key(|p| p.get("file_size").and_then(|v| v.as_i64()).unwrap_or(0))?.get("file_id")?.as_str()?;
+    let get_file_url = format!("https://api.telegram.org/bot{}/getFile?file_id={}", token, file_id);
+    let value: Value = agent().get(&get_file_url).call().ok()?.into_json().ok()?;
+    let file_path = value.get("result")?.get("file_path")?.as_str()?;
+    let download_url = format!("https://api.telegram.org/file/bot{}/{}", token, file_path);
+    let mut reader = agent().get(&download_url).call().ok()?.into_reader();
+    let mut bytes = Vec::new();
+    use std::io::Read;
+    reader.read_to_end(&mut bytes).ok()?;
+    if bytes.len() > 8_000_000 { return None; }
+    Some(format!("data:image/jpeg;base64,{}", base64_encode(&bytes)))
+}
+
 fn run_telegram(state: &mut State, token: &str) -> Result<()> {
-    let mut offset: i64 = 0;
+    let delete_webhook_url = format!("https://api.telegram.org/bot{}/deleteWebhook?drop_pending_updates=false", token);
+    let _ = agent().get(&delete_webhook_url).call();
+    let mut offset: i64 = state.telegram_offset;
     loop {
-        let url = format!("https://api.telegram.org/bot{}/getUpdates?timeout=25&offset={}", token, offset);
-        let value: Value = agent().get(&url).call()?.into_json()?;
+        let url = format!("https://api.telegram.org/bot{}/getUpdates?timeout=25&offset={}&allowed_updates=%5B%22message%22%2C%22edited_message%22%5D", token, offset);
+        let value: Value = match agent().get(&url).call() {
+            Ok(resp) => match resp.into_json() {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("getUpdates lỗi: {}", e);
+                    std::thread::sleep(std::time::Duration::from_secs(5));
+                    continue;
+                }
+            },
+            Err(e) => {
+                eprintln!("getUpdates lỗi: {}", e);
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                continue;
+            }
+        };
         let updates = value.get("result").and_then(|v| v.as_array()).cloned().unwrap_or_default();
         for update in updates {
-            if let Some(id) = update.get("update_id").and_then(|v| v.as_i64()) { offset = id + 1; }
-            let message = update.get("message");
+            if let Some(id) = update.get("update_id").and_then(|v| v.as_i64()) {
+                offset = id + 1;
+                state.telegram_offset = offset;
+                let _ = save_telegram_offset(state);
+            }
+            let message = update.get("message").or_else(|| update.get("edited_message"));
             let chat_id = message.and_then(|m| m.get("chat")).and_then(|c| c.get("id")).and_then(|v| v.as_i64());
-            let text = message.and_then(|m| m.get("text")).and_then(|v| v.as_str());
-            if let (Some(chat_id), Some(text)) = (chat_id, text) {
-                let reply = handle_message(state, chat_id, text);
+            let text = message.and_then(|m| m.get("text").or_else(|| m.get("caption"))).and_then(|v| v.as_str()).unwrap_or("");
+            if let (Some(chat_id), Some(message)) = (chat_id, message) {
+                let image_data_url = telegram_photo_data_url(token, message);
+                if text.trim().is_empty() && image_data_url.is_none() { continue; }
+                let reply = handle_message_media(state, chat_id, text, image_data_url.as_deref());
                 if let Err(e) = telegram_send(token, chat_id, &reply) {
                     eprintln!("sendMessage lỗi: {}", e);
                 }
@@ -1150,7 +1479,7 @@ fn main() -> Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
     if !args.is_empty() {
         if args[0] == "--ask" {
-            println!("{}", ai_reply(&state, 0, &args[1..].join(" ")));
+            println!("{}", ai_reply(&mut state, 0, &args[1..].join(" ")));
             return Ok(());
         }
         if args[0] == "--import-url" {
@@ -1204,7 +1533,7 @@ mod tests {
 
     #[test]
     fn format_has_ovr_and_numeric_playstyle() {
-        let state = State { cards: vec![], availability: HashMap::new(), db_path: PathBuf::from("z"), admin_chat_id: None, history: HashMap::new(), ai: AiConfig { api_key: None, base_url: "https://integrate.api.nvidia.com/v1".to_string(), model: "nvidia/nemotron-3.5-super-vl-120b-a12b".to_string(), reasoning_model: "nvidia/nemotron-3.5-super-vl-120b-a12b".to_string() } };
+        let state = State { cards: vec![], availability: HashMap::new(), db_path: PathBuf::from("z"), admin_chat_id: None, history: HashMap::new(), telegram_offset: 0, ai: AiConfig { api_key: None, base_url: "https://integrate.api.nvidia.com/v1".to_string(), model: "nvidia/nemotron-3.5-super-vl-120b-a12b".to_string(), reasoning_model: "nvidia/nemotron-3.5-super-vl-120b-a12b".to_string() } };
         let text = format_card(&state, &sample_card());
         assert!(text.contains("OVR 123"));
         assert!(text.contains("Sát Thủ Vòng Cấm 2"));
@@ -1233,8 +1562,8 @@ mod tests {
         availability.insert("test-st".to_string(), Availability { exchangeable: true, note: "test".to_string() });
         let mut history = HashMap::new();
         history.insert("7".to_string(), vec![ChatMessage { role: "assistant".to_string(), content: "Test (BDR) · OVR 123".to_string(), ts: 1 }]);
-        let state = State { cards: vec![sample_card()], availability, db_path: PathBuf::from("z"), admin_chat_id: None, history, ai: AiConfig { api_key: None, base_url: "https://integrate.api.nvidia.com/v1".to_string(), model: "nvidia/nemotron-3.5-super-vl-120b-a12b".to_string(), reasoning_model: "nvidia/nemotron-3.5-super-vl-120b-a12b".to_string() } };
-        let text = ai_reply(&state, 7, "con do co nen lay khong");
+        let mut state = State { cards: vec![sample_card()], availability, db_path: PathBuf::from("z"), admin_chat_id: None, history, telegram_offset: 0, ai: AiConfig { api_key: None, base_url: "https://integrate.api.nvidia.com/v1".to_string(), model: "nvidia/nemotron-3.5-super-vl-120b-a12b".to_string(), reasoning_model: "nvidia/nemotron-3.5-super-vl-120b-a12b".to_string() } };
+        let text = ai_reply(&mut state, 7, "con do co nen lay khong");
         assert!(text.contains("Test (BDR)"));
         assert!(text.contains("Phán:"));
     }
@@ -1312,10 +1641,25 @@ mod tests {
     }
 
     #[test]
+    fn extract_player_links_dedupes() {
+        let html = r#"<a href="/players/30922856/ronaldo">Ronaldo</a><a href="https://vn.fcmhub.com/players/30922856/ronaldo">again</a><a href="/players/not-a-card">bad</a>"#;
+        assert_eq!(extract_player_links(html), vec!["https://vn.fcmhub.com/players/30922856/ronaldo".to_string()]);
+    }
+
+    #[test]
+    fn search_cards_tool_returns_card_json() {
+        let state = State { cards: vec![sample_card()], availability: HashMap::new(), db_path: PathBuf::from("z"), admin_chat_id: None, history: HashMap::new(), telegram_offset: 0, ai: AiConfig { api_key: None, base_url: "https://integrate.api.nvidia.com/v1".to_string(), model: "nvidia/nemotron-3.5-super-vl-120b-a12b".to_string(), reasoning_model: "nvidia/nemotron-3.5-super-vl-120b-a12b".to_string() } };
+        let value = search_cards_tool(&state, &json!({"query": "tim ST 123", "position": "ST", "min_ovr": 123}));
+        assert_eq!(value["ok"], true);
+        assert_eq!(value["cards"][0]["name"], "Test");
+        assert_eq!(value["cards"][0]["playstyles"][0]["level"], 2);
+    }
+
+    #[test]
     fn ai_answers_without_commands() {
         let mut availability = HashMap::new();
         availability.insert("test-st".to_string(), Availability { exchangeable: true, note: "test".to_string() });
-        let state = State { cards: vec![sample_card()], availability, db_path: PathBuf::from("z"), admin_chat_id: None, history: HashMap::new(), ai: AiConfig { api_key: None, base_url: "https://integrate.api.nvidia.com/v1".to_string(), model: "nvidia/nemotron-3.5-super-vl-120b-a12b".to_string(), reasoning_model: "nvidia/nemotron-3.5-super-vl-120b-a12b".to_string() } };
+        let state = State { cards: vec![sample_card()], availability, db_path: PathBuf::from("z"), admin_chat_id: None, history: HashMap::new(), telegram_offset: 0, ai: AiConfig { api_key: None, base_url: "https://integrate.api.nvidia.com/v1".to_string(), model: "nvidia/nemotron-3.5-super-vl-120b-a12b".to_string(), reasoning_model: "nvidia/nemotron-3.5-super-vl-120b-a12b".to_string() } };
         let text = ai_answer(&state, "tien dao nao con doi manh duoc, phan tich va phan luon");
         assert!(text.contains("Test (BDR)"));
         assert!(text.contains("Phân tích:"));

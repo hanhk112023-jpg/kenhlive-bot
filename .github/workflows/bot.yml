@@ -1,0 +1,63 @@
+name: Telegram Bot 24/7
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "*/30 * * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kenhlive-bot-telegram
+  cancel-in-progress: false
+
+jobs:
+  bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Restore bot state
+        uses: actions/cache/restore@v4
+        with:
+          path: data/bot.sqlite3
+          key: bot-sqlite-${{ github.run_id }}
+          restore-keys: |
+            bot-sqlite-
+
+      - name: Build bot
+        run: cargo build --release
+
+      - name: Run bot
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
+          AI_THINKING_MODE: auto
+          DB_PATH: data/bot.sqlite3
+        run: |
+          timeout 20400s ./target/release/fcmhub-telegram-rust || true
+
+      - name: Save bot state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: data/bot.sqlite3
+          key: bot-sqlite-${{ github.run_id }}
