@@ -1,0 +1,11 @@
+[package]
+name = "fcmhub-telegram-rust"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+anyhow = "=1.0.89"
+serde = { version = "=1.0.210", features = ["derive"] }
+serde_json = "=1.0.128"
+ureq = { version = "2.12", features = ["json"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
