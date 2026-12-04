@@ -1,0 +1,12 @@
+name: Diag2
+on: workflow_dispatch
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          curl -sS -i -m 20 -A "kenhlive-bot/0.1" "https://fcmobileforum.com/players" -o /tmp/p.html -D /tmp/h.txt
+          cat /tmp/h.txt | head -20
+          wc -c /tmp/p.html
+          grep -c "initialPlayers" /tmp/p.html || true
+          head -c 300 /tmp/p.html
