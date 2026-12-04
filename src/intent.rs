@@ -27,6 +27,10 @@ pub fn detect_position(q: &str) -> Option<&'static str> {
         Some("CDM")
     } else if has_any(q, &["tien ve cong", "cam"]) && !has(q, "cam on") {
         Some("CAM")
+    } else if has_any(q, &["tien ve canh trai", "lm"]) {
+        Some("LM")
+    } else if has_any(q, &["tien ve canh phai", "rm"]) {
+        Some("RM")
     } else if has_any(q, &["tien ve", "cm"]) {
         Some("CM")
     } else if has_any(q, &["tien dao", "st", "striker"]) {

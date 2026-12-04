@@ -36,7 +36,7 @@ pub fn position_weights(position: &str) -> [f64; 8] {
     // pace, shooting, passing, dribbling, defending, physical, heading, stamina
     match position {
         "ST" | "CF" => [0.18, 0.24, 0.08, 0.18, 0.01, 0.13, 0.10, 0.08],
-        "LW" | "RW" => [0.24, 0.14, 0.14, 0.24, 0.02, 0.07, 0.05, 0.10],
+        "LW" | "RW" | "LM" | "RM" => [0.24, 0.14, 0.14, 0.24, 0.02, 0.07, 0.05, 0.10],
         "CAM" => [0.12, 0.15, 0.24, 0.24, 0.03, 0.06, 0.04, 0.12],
         "CM" => [0.10, 0.08, 0.26, 0.18, 0.14, 0.10, 0.04, 0.10],
         "CDM" => [0.08, 0.03, 0.18, 0.10, 0.28, 0.16, 0.07, 0.10],
@@ -52,40 +52,50 @@ pub fn keyword_bonus(text: &str, position: &str) -> f64 {
     let has = |keys: &[&str]| keys.iter().any(|k| t.contains(k));
     match position {
         "ST" | "CF" => {
-            if has(&["sat thu", "clinical", "finesse", "sut xoay"]) {
+            if has(&["sat thu", "clinical", "finesse", "sut xoay", "power shot", "sut uy luc"]) {
                 bonus += 2.2;
             }
             if has(&["ao thuat", "trickster", "flair", "re bong nhanh", "speed dribbler"]) {
                 bonus += 1.6;
             }
-            if has(&["pha bay", "offside", "rapid", "sieu but toc"]) {
+            if has(&["pha bay", "offside", "rapid", "sieu but toc", "accelerator", "tang toc"]) {
                 bonus += 1.5;
             }
             if has(&["co bap", "power", "khong chien", "aerial", "danh dau manh"]) {
                 bonus += 1.3;
             }
         }
-        "LW" | "RW" => {
-            if has(&["rapid", "sieu but toc", "speed dribbler", "re bong nhanh"]) {
+        "LW" | "RW" | "LM" | "RM" => {
+            if has(&["rapid", "sieu but toc", "speed dribbler", "re bong nhanh", "accelerator", "tang toc"]) {
                 bonus += 2.0;
             }
-            if has(&["finesse", "sut xoay", "trickster", "ao thuat"]) {
+            if has(&["finesse", "sut xoay", "trickster", "ao thuat", "whipped", "tat cang"]) {
                 bonus += 1.5;
             }
         }
         "CAM" | "CM" => {
-            if has(&["incisive", "kien tao", "playmaker", "chuyen"]) {
+            if has(&["incisive", "kien tao", "playmaker", "chuyen", "tiki-taka", "tiki taka", "bullet pass"]) {
                 bonus += 2.0;
             }
-            if has(&["finesse", "sut xoay", "flair", "tinh te"]) {
+            if has(&["finesse", "sut xoay", "flair", "tinh te", "relentless"]) {
                 bonus += 1.2;
             }
         }
         "CDM" | "CB" | "LB" | "RB" | "LWB" | "RWB" => {
-            if has(&["block", "chan", "aerial", "khong chien", "power header", "danh dau manh"]) {
+            if has(&[
+                "block",
+                "chan",
+                "aerial",
+                "khong chien",
+                "power header",
+                "danh dau manh",
+                "tackle",
+                "intimidator",
+                "ap dao",
+            ]) {
                 bonus += 1.8;
             }
-            if has(&["rapid", "sieu but toc", "speed dribbler"]) {
+            if has(&["rapid", "sieu but toc", "speed dribbler", "accelerator", "tang toc"]) {
                 bonus += 1.0;
             }
         }

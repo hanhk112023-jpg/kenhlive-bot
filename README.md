@@ -103,6 +103,14 @@ docker compose logs -f
 
 SQLite nằm trong volume `bot-data` nên không mất dữ liệu khi cập nhật bot.
 
-## AI tools và FCMHub
+## AI tools và nguồn dữ liệu trực tiếp
 
-Bot nhận chat thường, câu hỏi FC Mobile và ảnh/caption. Khi bật NVIDIA, AI có công cụ `search_cards`, `get_card` và `search_fcmhub`. Prompt hệ thống yêu cầu AI gọi `search_cards` trước cho câu hỏi thẻ; nếu SQLite thiếu dữ liệu thì gọi `search_fcmhub` để đọc trang FCMHub VN công khai và import thẻ. FCMHub chưa có API công khai đã xác nhận, nên `search_fcmhub` là công cụ đọc web công khai, có thể bị chặn; AI phải báo chưa lấy được thay vì bịa chỉ số. Giá mảnh là tham khảo, còn đổi mảnh được hay không chỉ lấy từ trạng thái Garena đã xác nhận.
+Bot nhận trò chuyện tự nhiên, ảnh (ảnh thường, ảnh gửi dạng file, hoặc reply vào ảnh cũ) và câu hỏi FC Mobile. Khi bật AI ngoài, AI có các công cụ:
+
+- `get_power_rankings`: đọc trực tiếp bảng xếp hạng cộng đồng (`Top 20`, `Top 5 tầm trung`, `Top 5 giá rẻ`) trên các trang công khai được phép của `fcmobileforum.com` (tuân thủ `robots.txt`), ghép với chỉ số chi tiết trong SQLite.
+- `search_live_players`: lấy trực tiếp thẻ mới nhất từ `fcmobileforum.com/players` và RenderZ API (nếu mạng không bị chặn), kết hợp kho thẻ thật FC Mobile 27 đã đồng bộ trong SQLite (`data/bot.sqlite3` / `data/seed_cards.json`, cập nhật qua `cargo run -- --sync-renderz`).
+- `get_redeem_codes`: đọc danh sách mã quà tặng / redeem code FC Mobile đang hoạt động trực tiếp từ `fcmobileforum.com/fcmobile-redeem-codes`.
+- `search_cards` & `get_card`: tra dữ liệu SQLite nội bộ và trạng thái đổi mảnh Garena đã xác nhận.
+- `search_fcmhub`: đọc trang link thẻ `vn.fcmhub.com` do người dùng gửi (có thể bị Cloudflare chặn).
+
+Giá coin hay giá mảnh chỉ là tham khảo; còn đổi mảnh được ở Garena hay không chỉ kết luận theo trạng thái Garena do admin xác nhận.

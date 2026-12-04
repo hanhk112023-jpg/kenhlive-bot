@@ -115,7 +115,7 @@ pub fn build_search_body(
     })
 }
 
-fn map_playstyle_name(raw: &str) -> String {
+pub(crate) fn map_playstyle_name(raw: &str) -> String {
     match raw {
         "PLAYSTYLE_TRICKSTER" => "Ảo Thuật Gia (Trickster)".to_string(),
         "PLAYSTYLE_CLINICAL_FINISHER" => "Sát Thủ Vòng Cấm (Clinical Finisher)".to_string(),
@@ -123,15 +123,27 @@ fn map_playstyle_name(raw: &str) -> String {
         "PLAYSTYLE_POWER_SHOT" => "Sút Uy Lực (Power Shot)".to_string(),
         "PLAYSTYLE_FINESSE_SHOT" => "Sút Xoáy (Finesse Shot)".to_string(),
         "PLAYSTYLE_RAPID" => "Siêu Bứt Tốc (Rapid)".to_string(),
+        "PLAYSTYLE_ACCELERATOR" => "Tăng Tốc (Accelerator)".to_string(),
         "PLAYSTYLE_RELENTLESS_STAMINA" => "Thể Lực Bền Bỉ (Relentless)".to_string(),
         "PLAYSTYLE_INCISIVE_PASS" => "Chuyền Sắc Bén (Incisive Pass)".to_string(),
+        "PLAYSTYLE_INCISIVE_THROUGH" => "Chọc Khe Sắc Bén (Incisive Through)".to_string(),
+        "PLAYSTYLE_BULLET_PASS" => "Chuyền Đạn (Bullet Pass)".to_string(),
+        "PLAYSTYLE_DRIVEN_LOB_THROUGH" => "Chọc Khe Bổng (Driven Lob Through)".to_string(),
+        "PLAYSTYLE_TIKI_TAKA" => "Tiki-Taka".to_string(),
+        "PLAYSTYLE_WHIPPED_CROSSER" => "Tạt Căng (Whipped Crosser)".to_string(),
+        "PLAYSTYLE_CHIP_MASTER" => "Bấm Bóng (Chip Master)".to_string(),
         "PLAYSTYLE_AERIAL" => "Không Chiến (Aerial)".to_string(),
+        "PLAYSTYLE_AERIAL_DEFENSE" => "Không Chiến Phòng Ngự (Aerial Defense)".to_string(),
         "PLAYSTYLE_INTIMIDATOR" => "Áp Đảo (Intimidator)".to_string(),
         "PLAYSTYLE_BLOCK" => "Chặn Bóng (Block)".to_string(),
         "PLAYSTYLE_INTERCEPT" => "Cắt Bóng (Intercept)".to_string(),
         "PLAYSTYLE_SLIDE_TACKLE" => "Xoạc Bóng (Slide Tackle)".to_string(),
+        "PLAYSTYLE_HARD_TACKLE_MASTER" => "Xoạc Mạnh (Hard Tackle Master)".to_string(),
+        "PLAYSTYLE_STAND_TACKLE_MASTER" => "Cắt Bóng Đứng (Stand Tackle Master)".to_string(),
         "PLAYSTYLE_LONG_BALL_PASS" => "Chuyền Dài (Long Ball)".to_string(),
         "PLAYSTYLE_DEAD_BALL" => "Bóng Chết (Dead Ball)".to_string(),
+        "PLAYSTYLE_SUPER_RUSH" => "Băng Ra Nhanh (Super Rush)".to_string(),
+        "PLAYSTYLE_DEFLECTOR" => "Cản Phá (Deflector)".to_string(),
         other => other
             .strip_prefix("PLAYSTYLE_")
             .unwrap_or(other)
@@ -149,8 +161,9 @@ fn map_playstyle_name(raw: &str) -> String {
     }
 }
 
-fn map_trait_id(id: i64) -> Option<&'static str> {
+pub(crate) fn map_trait_id(id: i64) -> Option<&'static str> {
     match id {
+        1 => Some("Ném Biên Xa (Long Throw)"),
         2 => Some("Chuyên Gia Đá Phạt"),
         3 => Some("Tạt Bóng Sớm"),
         4 => Some("Ném Biên Xa"),
@@ -369,15 +382,138 @@ fn search_live_players_capped(
     Ok(out)
 }
 
-/// Đồng bộ hàng loạt thẻ FC Mobile thật (OVR cao nhất ở tất cả các vị trí) vào SQLite.
+fn fetch_players_by_ids(asset_ids: &[i64]) -> Result<Vec<LiveCard>> {
+    if asset_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for chunk in asset_ids.chunks(25) {
+        let body = json!({
+            "query": {"bool": {"must": [{"terms": {"assetId": chunk}}], "should": [], "must_not": []}},
+            "sort": [{"rating": {"order": "desc"}}, {"assetId": {"order": "desc"}}],
+            "_source": [],
+            "from": 0,
+            "size": 50
+        });
+        let encoded = encode_query(&body)?;
+        let url = format!("{}?v=1&q={}", RENDERZ_SEARCH_URL, encoded);
+        let resp = agent()
+            .get(&url)
+            .set(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            )
+            .set("Accept", "application/json")
+            .set("Referer", "https://renderz.app/players")
+            .call()
+            .map_err(|e| anyhow!("RenderZ API lỗi: {}", describe_error(e)))?;
+        let value: Value = resp.into_json()?;
+        let players = value.get("players").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        for p in &players {
+            let Some(live) = parse_renderz_player(p) else { continue };
+            let key = (
+                live.card.name.to_lowercase(),
+                live.card.position.clone(),
+                live.card.ovr,
+                live.card.stats.pace,
+                live.card.stats.shooting,
+                live.card.stats.dribbling,
+            );
+            if seen.insert(key) {
+                out.push(live);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Đồng bộ hàng loạt thẻ FC Mobile thật (đủ 13 vị trí + Top 20 fcmobileforum.com + giá mảnh) vào SQLite.
 pub fn sync_live_catalog(state: &mut State, per_position: usize) -> Result<usize> {
-    const POSITIONS: [&str; 11] = ["ST", "CF", "LW", "RW", "CAM", "CM", "CDM", "CB", "LB", "RB", "GK"];
+    const POSITIONS: [&str; 13] = ["ST", "CF", "LW", "RW", "CAM", "CM", "CDM", "LM", "RM", "CB", "LB", "RB", "GK"];
     let mut total = 0usize;
     for pos in POSITIONS {
         let list = search_live_players_capped(None, Some(pos), Some(115), None, None, per_position.clamp(1, 30))?;
         for live in list {
             crate::db::store_card(state, live.card)?;
             total += 1;
+        }
+    }
+    if let Ok(forum_cards) = crate::fcmforum::fetch_live_players() {
+        for card in forum_cards {
+            // Giữ trạng thái Garena nếu trùng thẻ; cập nhật bản có shards từ Star Signing.
+            if let Some(existing) = state.cards.iter().find(|c| {
+                c.name.eq_ignore_ascii_case(&card.name)
+                    && c.position == card.position
+                    && c.ovr == card.ovr
+                    && c.stats.pace == card.stats.pace
+            }) {
+                let mut merged = existing.clone();
+                if card.shards > 0 && merged.shards == 0 {
+                    merged.shards = card.shards;
+                    crate::db::store_card(state, merged)?;
+                }
+            } else {
+                crate::db::store_card(state, card)?;
+                total += 1;
+            }
+        }
+    }
+    if let Ok(top20) = crate::fcmforum::fetch_all_top20_entries() {
+        let mut shard_by_id: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
+        let mut ids: Vec<i64> = Vec::new();
+        for entry in &top20 {
+            if let Some(cid) = &entry.card_id {
+                if let Ok(num) = cid.parse::<i64>() {
+                    if !ids.contains(&num) {
+                        ids.push(num);
+                    }
+                }
+                if let Ok(mv) = entry.market_value.replace(',', "").parse::<i64>() {
+                    if mv > 0 {
+                        shard_by_id.insert(cid.clone(), mv);
+                    }
+                }
+            }
+        }
+        if let Ok(extra) = fetch_players_by_ids(&ids) {
+            for mut live in extra {
+                let raw_id = live.card.id.strip_prefix("renderz-").unwrap_or("");
+                if live.card.shards == 0 {
+                    if let Some(&sh) = shard_by_id.get(raw_id) {
+                        live.card.shards = sh;
+                    }
+                }
+                if !state.cards.iter().any(|c| {
+                    c.id == live.card.id
+                        || (c.name.eq_ignore_ascii_case(&live.card.name)
+                            && c.position == live.card.position
+                            && c.ovr == live.card.ovr
+                            && c.stats.pace == live.card.stats.pace)
+                }) {
+                    crate::db::store_card(state, live.card)?;
+                    total += 1;
+                }
+            }
+        }
+        // Cập nhật giá mảnh cho thẻ đã có nếu shards đang bằng 0.
+        let updates: Vec<Card> = state
+            .cards
+            .iter()
+            .filter_map(|c| {
+                if c.shards > 0 {
+                    return None;
+                }
+                let raw_id = c.id.strip_prefix("renderz-").or_else(|| c.id.strip_prefix("fcmforum-"))?;
+                shard_by_id.get(raw_id).map(|&sh| {
+                    let mut u = c.clone();
+                    u.shards = sh;
+                    u
+                })
+            })
+            .collect();
+        for u in updates {
+            crate::db::store_card(state, u)?;
         }
     }
     Ok(total)

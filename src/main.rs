@@ -17,6 +17,7 @@
 
 mod answer;
 mod db;
+mod fcmforum;
 mod fcmhub;
 mod handler;
 mod http;
