@@ -12,7 +12,7 @@ use std::io::Read;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::time::Duration;
 
-const MAX_CHUNK_CHARS: usize = 3900;
+const MAX_CHUNK_CHARS: usize = 3400;
 const MAX_PHOTO_BYTES: u64 = 8_000_000;
 const MAX_CARD_BUTTON_ROWS: usize = 3;
 
@@ -142,7 +142,13 @@ pub fn telegram_send(token: &str, chat_id: i64, text: &str, keyboard: Option<Val
     let chunks = split_message(text, MAX_CHUNK_CHARS);
     let last = chunks.len() - 1;
     for (i, chunk) in chunks.iter().enumerate() {
-        let mut body = json!({"chat_id": chat_id, "text": chunk, "disable_web_page_preview": true});
+        let html = crate::format::markdown_to_telegram_html(chunk);
+        let mut body = json!({
+            "chat_id": chat_id,
+            "text": html,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": true
+        });
         if i == last {
             if let Some(kb) = &keyboard {
                 body["reply_markup"] = kb.clone();
@@ -154,6 +160,16 @@ pub fn telegram_send(token: &str, chat_id: i64, text: &str, keyboard: Option<Val
                 // Bị Telegram giới hạn: đợi ngắn rồi thử lại một lần.
                 std::thread::sleep(Duration::from_secs(3));
                 tg_call(token, "sendMessage", body)?;
+            }
+            Err(e) if e.to_string().contains("400") => {
+                log_warn!("Telegram HTML parse lỗi ({}), gửi lại dạng văn bản thuần", e);
+                let mut fallback = json!({"chat_id": chat_id, "text": chunk, "disable_web_page_preview": true});
+                if i == last {
+                    if let Some(kb) = &keyboard {
+                        fallback["reply_markup"] = kb.clone();
+                    }
+                }
+                tg_call(token, "sendMessage", fallback)?;
             }
             Err(e) => return Err(e),
         }
@@ -193,7 +209,7 @@ fn extract_image_source(message: &Value) -> Option<(String, Option<String>)> {
     extract_image_from_msg(message).or_else(|| message.get("reply_to_message").and_then(extract_image_from_msg))
 }
 
-fn detect_image_mime(bytes: &[u8], hint: Option<&str>) -> &'static str {
+pub fn detect_image_mime(bytes: &[u8], hint: Option<&str>) -> &'static str {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return "image/png";
     }
@@ -255,10 +271,11 @@ fn callback_data_ok(data: &str) -> bool {
 
 /// Tìm các thẻ được nhắc trong câu trả lời (dạng "Tên (Mùa)") theo thứ tự xuất hiện.
 fn cards_in_reply<'a>(state: &'a State, text: &str) -> Vec<&'a Card> {
+    let plain = crate::format::strip_markdown(text);
     let mut found: Vec<(usize, &Card)> = state
         .cards
         .iter()
-        .filter_map(|c| text.find(&format!("{} ({})", c.name, c.season)).map(|pos| (pos, c)))
+        .filter_map(|c| plain.find(&format!("{} ({})", c.name, c.season)).map(|pos| (pos, c)))
         .collect();
     found.sort_by_key(|(pos, _)| *pos);
     found.into_iter().map(|(_, c)| c).take(MAX_CARD_BUTTON_ROWS).collect()
@@ -540,7 +557,7 @@ mod tests {
     #[test]
     fn keyboard_lists_cards_in_reply_with_fav_state() {
         let state = State::for_test(vec![sample_card()], HashMap::new());
-        let reply = "Test (BDR) · OVR 123\nPhán: ...";
+        let reply = "### ⚽ **Test** (BDR) — `OVR 123`\n> Chốt: ...";
         let kb = keyboard_for_reply(&state, 5, reply).expect("keyboard");
         let row = &kb["inline_keyboard"][0];
         assert_eq!(row[0]["callback_data"], "fav:test-st");

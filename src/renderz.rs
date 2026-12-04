@@ -12,6 +12,7 @@ const RENDERZ_SEARCH_URL: &str = "https://renderz.app/api/search/23";
 #[derive(Debug, Clone)]
 pub struct LiveCard {
     pub card: Card,
+    #[allow(dead_code)]
     pub market_price_coins: Option<i64>,
 }
 
@@ -313,10 +314,7 @@ pub fn parse_renderz_player(p: &Value) -> Option<LiveCard> {
         },
         substats: SubStats { heading: sub_stat("hea"), stamina: sub_stat("sta") },
         source_url: Some(format!("https://renderz.app/player/{}", asset_id)),
-        data_source: Some(
-            "RenderZ FC Mobile live API (chỉ số thật cập nhật trực tiếp; giá mảnh và trạng thái Garena không lấy từ RenderZ)"
-                .to_string(),
-        ),
+        data_source: Some("RenderZ FC Mobile live API (dữ liệu FC Mobile bản quốc tế)".to_string()),
     };
     Some(LiveCard { card, market_price_coins })
 }

@@ -41,11 +41,6 @@ pub fn handle_message(state: &mut State, chat_id: i64, text: &str) -> String {
     handle_message_media(state, chat_id, text, None)
 }
 
-fn is_admin(state: &State, chat_id: i64) -> bool {
-    // chat_id 0 là console cục bộ (CLI), không bao giờ là chat Telegram thật.
-    chat_id == 0 || state.admin_chat_id == Some(chat_id)
-}
-
 fn is_chat_id_request(q: &str) -> bool {
     has_any(
         q,
@@ -77,11 +72,6 @@ fn is_favorites_action(q: &str) -> bool {
     )
 }
 
-fn is_garena_confirmation(state: &State, q: &str) -> bool {
-    q.trim_start().starts_with("xac nhan")
-        && (has_any(q, &["doi manh", "garena"]) || !mentioned_cards(&state.cards, q).is_empty())
-}
-
 fn handle_message_inner(state: &mut State, chat_id: i64, text: &str, image_data_url: Option<&str>) -> String {
     let text = text.trim();
     if image_data_url.is_some() {
@@ -108,9 +98,6 @@ fn handle_message_inner(state: &mut State, chat_id: i64, text: &str, image_data_
     if is_chat_id_request(&q) {
         return format!("Chat ID của bạn là: {}", chat_id);
     }
-    if is_garena_confirmation(state, &q) {
-        return confirm_availability(state, chat_id, &q);
-    }
     if is_favorites_action(&q) {
         return handle_favorites(state, chat_id, text, &q);
     }
@@ -123,10 +110,7 @@ fn import_from_url(state: &mut State, url: &str) -> String {
             let id = card.id.clone();
             let detail = format!("{} PlayStyle, {} kỹ năng ẩn", card.playstyles.len(), card.traits.len());
             match store_card(state, card) {
-                Ok(_) => format!(
-                    "Mình đã nhập thẻ {} vào dữ liệu ({}). Trạng thái đổi mảnh Garena vẫn cần bạn xác nhận trong game.",
-                    id, detail
-                ),
+                Ok(_) => format!("Mình đã nhập thẻ {} vào dữ liệu ({}).", id, detail),
                 Err(e) => format!("Mình đọc được thẻ nhưng lưu lỗi: {}", e),
             }
         }
@@ -135,38 +119,6 @@ fn import_from_url(state: &mut State, url: &str) -> String {
             crate::text::redact(&e.to_string())
         ),
     }
-}
-
-fn confirm_availability(state: &mut State, chat_id: i64, q: &str) -> String {
-    if !is_admin(state, chat_id) {
-        return if state.admin_chat_id.is_none() {
-            "Bot chưa cấu hình ADMIN_CHAT_ID nên chưa thể xác nhận trạng thái Garena. Admin hãy nhắn \"chat id của mình\" để lấy chat id rồi đặt biến ADMIN_CHAT_ID.".to_string()
-        } else {
-            "Chỉ admin mới xác nhận trạng thái Garena được.".to_string()
-        };
-    }
-    let mentioned = mentioned_cards(&state.cards, q);
-    if mentioned.is_empty() {
-        return "Bạn nói rõ tên thẻ cần xác nhận Garena giúp mình.".to_string();
-    }
-    if mentioned.len() > 1 && mentioned.iter().any(|c| c.name == mentioned[0].name && c.id != mentioned[0].id) {
-        let list = mentioned.iter().map(|c| format!("{} ({})", c.name, c.season)).collect::<Vec<_>>().join(", ");
-        return format!("Có nhiều thẻ trùng tên: {}. Bạn ghi rõ mùa thẻ cần xác nhận giúp mình.", list);
-    }
-    let exchangeable = !has_any(q, &["khong con", "het", "khong doi", "khong the"]);
-    let mut done = Vec::new();
-    for card in &mentioned {
-        let item = Availability { exchangeable, note: "Xác nhận qua Telegram bot".to_string() };
-        match set_availability(state, &card.id, item) {
-            Ok(_) => done.push(format!("{} ({})", card.name, card.season)),
-            Err(e) => return format!("Lưu trạng thái Garena lỗi: {}", e),
-        }
-    }
-    format!(
-        "Đã lưu trạng thái Garena cho {}: {}.",
-        done.join(", "),
-        if exchangeable { "còn đổi mảnh được" } else { "không còn đổi mảnh được" }
-    )
 }
 
 // ───────────────────────── yêu thích ─────────────────────────
@@ -180,22 +132,11 @@ pub fn favorites_list(state: &State, chat_id: i64) -> String {
     if cards.is_empty() {
         return "Danh sách yêu thích đang trống. Nhắn \"lưu Ronaldo vào yêu thích\" để thêm thẻ.".to_string();
     }
-    let mut out = format!("⭐ Thẻ yêu thích của bạn ({}):\n", cards.len());
+    let mut out = format!("⭐ **Thẻ yêu thích của bạn** ({})\n", cards.len());
     for c in cards {
-        out.push_str(&format!(
-            "• {} ({}) · OVR {} · {} mảnh · {}\n",
-            c.name,
-            c.season,
-            c.ovr,
-            crate::text::format_shards(c.shards),
-            match state.availability.get(&c.id) {
-                Some(a) if a.exchangeable => "đổi mảnh được (đã xác nhận)",
-                Some(_) => "không đổi mảnh được (đã xác nhận)",
-                None => "chưa xác nhận Garena",
-            }
-        ));
+        out.push_str(&format!("• **{}** ({}) — `OVR {}` · `{}`\n", c.name, c.season, c.ovr, c.position));
     }
-    out.push_str("\nNhắn \"so sánh yêu thích\" để so các thẻ này với nhau.");
+    out.push_str("\nNhắn `so sánh yêu thích` để so các thẻ này với nhau.");
     out
 }
 
@@ -206,10 +147,7 @@ fn compare_favorites(state: &State, chat_id: i64) -> String {
     if cards.len() < 2 {
         return "Cần ít nhất 2 thẻ trong danh sách yêu thích để so sánh.".to_string();
     }
-    let mut out = String::new();
-    out.push_str(&crate::render::render_comparison(&cards));
-    out.push_str("\nGiá mảnh chỉ là tham khảo; còn đổi được hay không lấy theo trạng thái Garena đã xác nhận.");
-    out
+    crate::render::render_comparison(&cards)
 }
 
 pub fn add_favorite_card(state: &State, chat_id: i64, card: &Card) -> String {
@@ -279,7 +217,8 @@ mod tests {
         assert!(handle_message(&mut s, 5, "lưu Test vào yêu thích").contains("Đã lưu Test (BDR)"));
         assert!(handle_message(&mut s, 5, "lưu Test vào yêu thích").contains("đã có"));
         let list = handle_message(&mut s, 5, "danh sách yêu thích");
-        assert!(list.contains("Test (BDR)") && list.contains("60.984"), "{}", list);
+        assert!(list.contains("**Test** (BDR)") && list.contains("OVR 123"), "{}", list);
+        assert!(!list.contains("mảnh") && !list.contains("Garena"), "{}", list);
         // Chat khác không thấy.
         assert!(handle_message(&mut s, 6, "danh sách yêu thích").contains("trống"));
         assert!(handle_message(&mut s, 5, "bỏ yêu thích Test").contains("Đã bỏ"));
@@ -290,11 +229,13 @@ mod tests {
     fn casual_chat_with_yeu_thich_or_xac_nhan_is_not_hijacked() {
         let mut s = state();
         s.admin_chat_id = Some(99);
-        // Câu chuyện thường không bị chặn bởi handler yêu thích / xác nhận Garena.
+        // Câu chuyện thường không bị chặn bởi handler yêu thích / xác nhận.
         let r1 = handle_message(&mut s, 5, "món ăn yêu thích của bạn là gì?");
-        assert!(!r1.contains("Danh sách yêu thích"), "{}", r1);
+        assert!(!r1.contains("Thẻ yêu thích"), "{}", r1);
         let r2 = handle_message(&mut s, 5, "xác nhận giúp mình câu tiếng Anh này đúng chưa");
-        assert!(!r2.contains("admin") && !r2.contains("Garena"), "{}", r2);
+        assert!(!r2.contains("ADMIN_CHAT_ID") && !r2.contains("Garena"), "{}", r2);
+        let r3 = handle_message(&mut s, 5, "xác nhận Test có đá ST ổn không");
+        assert!(!r3.contains("ADMIN_CHAT_ID") && !r3.contains("Chỉ admin"), "{}", r3);
     }
 
     #[test]
@@ -312,59 +253,13 @@ mod tests {
     }
 
     #[test]
-    fn admin_confirm_is_gated() {
-        let mut s = state();
-        // Chưa cấu hình admin: chat Telegram không được xác nhận.
-        assert!(handle_message(&mut s, 5, "xác nhận Test còn đổi mảnh").contains("ADMIN_CHAT_ID"));
-        assert!(s.availability.is_empty());
-        s.admin_chat_id = Some(99);
-        assert!(handle_message(&mut s, 5, "xác nhận Test còn đổi mảnh").contains("Chỉ admin"));
-        assert!(s.availability.is_empty());
-        assert!(handle_message(&mut s, 99, "xác nhận Test còn đổi mảnh được").contains("còn đổi mảnh được"));
-        assert!(s.availability["test-st"].exchangeable);
-        assert!(handle_message(&mut s, 99, "xác nhận Test hết đổi mảnh").contains("không còn"));
-        assert!(!s.availability["test-st"].exchangeable);
-        // Lưu bền vào SQLite.
-        assert!(!load_availability_db(&s.conn).unwrap()["test-st"].exchangeable);
-    }
-
-    #[test]
-    fn confirm_word_in_normal_chat_is_not_a_command() {
-        let mut s = state();
-        s.admin_chat_id = Some(99);
-        let reply = handle_message(&mut s, 5, "mình muốn xác nhận lại là Test có tốt không");
-        assert!(!reply.contains("admin"), "{}", reply);
-    }
-
-    #[test]
-    fn local_console_can_confirm_without_admin_env() {
-        let mut s = state();
-        assert!(handle_message(&mut s, 0, "xác nhận Test còn đổi mảnh").contains("Đã lưu"));
-    }
-
-    #[test]
-    fn ambiguous_same_name_confirmation_is_rejected() {
-        let mut s = state();
-        let mut other = sample_card();
-        other.id = "other".into();
-        other.season = "ICON".into();
-        store_card(&mut s, other).unwrap();
-        s.admin_chat_id = Some(1);
-        let reply = handle_message(&mut s, 1, "xác nhận Test còn đổi mảnh");
-        assert!(reply.contains("trùng tên"), "{}", reply);
-        assert!(s.availability.is_empty());
-        let reply = handle_message(&mut s, 1, "xác nhận Test ICON còn đổi mảnh");
-        assert!(reply.contains("Test (ICON)"), "{}", reply);
-    }
-
-    #[test]
     fn natural_chat_id_and_start_greeting_without_slash_commands() {
         let mut s = state();
         assert!(handle_message(&mut s, 42, "/start").contains("không cần dùng lệnh"));
         assert_eq!(handle_message(&mut s, 42, "chat id của mình là gì"), "Chat ID của bạn là: 42");
         // Không còn các lệnh /id, /help, /favorites.
         assert_ne!(handle_message(&mut s, 42, "/id"), "Chat ID của bạn: 42");
-        assert!(!handle_message(&mut s, 42, "/favorites").contains("Danh sách yêu thích"));
+        assert!(!handle_message(&mut s, 42, "/favorites").contains("Thẻ yêu thích"));
     }
 
     #[test]

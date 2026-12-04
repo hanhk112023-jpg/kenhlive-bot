@@ -48,6 +48,7 @@ pub struct Card {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[allow(dead_code)]
 pub struct Availability {
     pub exchangeable: bool,
     #[serde(default)]
@@ -79,6 +80,7 @@ impl AiConfig {
 
 pub struct State {
     pub cards: Vec<Card>,
+    #[allow(dead_code)]
     pub availability: HashMap<String, Availability>,
     /// Kết nối SQLite dùng chung cho cả vòng đời bot (không mở lại mỗi lần ghi).
     pub conn: Connection,

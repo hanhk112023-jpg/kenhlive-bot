@@ -267,10 +267,7 @@ pub fn parse_forum_player(item: &Value) -> Option<Card> {
         },
         substats: SubStats { heading, stamina },
         source_url: Some(format!("{}/players/{}", BASE_URL, uid)),
-        data_source: Some(
-            "FCMobileForum.com public /players page (dữ liệu thật; giá mảnh Star Signing tham khảo, Garena cần xác nhận riêng)"
-                .to_string(),
-        ),
+        data_source: Some("FCMobileForum.com public /players page (dữ liệu FC Mobile bản quốc tế)".to_string()),
     })
 }
 

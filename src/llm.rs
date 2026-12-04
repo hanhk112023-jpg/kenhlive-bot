@@ -11,13 +11,31 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 const MAX_TOOL_ROUNDS: usize = 4;
 const MAX_TOOL_RESULT_CHARS: usize = 12_000;
-const DEFAULT_MAX_TOKENS: u32 = 4096;
+const DEFAULT_MAX_TOKENS: u32 = 8192;
 const BREAKER_THRESHOLD: u32 = 3;
 const BREAKER_COOLDOWN_SECS: u64 = 60;
 
-const SYSTEM_PROMPT: &str = "Bạn là trợ lý AI trò chuyện trực tiếp bằng tiếng Việt trên Telegram, thân thiện, tự nhiên và có thể xem ảnh. Người dùng không cần dùng lệnh — hãy trả lời mọi câu hỏi, cuộc trò chuyện và ảnh (ảnh chụp màn hình, tài liệu, bài tập, đời thường...) một cách tự nhiên, rõ ràng và đúng trọng tâm.\n\nRiêng khi người dùng hỏi về game FC Mobile:\n- Hỏi top thẻ ngon/meta nhất theo vị trí hoặc cầu thủ tầm trung/giá rẻ (vd 'ST ngon nhất hiện tại', 'CB ngon rẻ'): gọi get_power_rankings (lấy bảng xếp hạng thực chiến trực tiếp từ fcmobileforum.com kèm giá mảnh/coin và chỉ số chi tiết) và có thể gọi thêm search_live_players nếu cần lọc theo OVR/chỉ số tốc độ/rê/tì đè.\n- Tìm cầu thủ cụ thể (vd Mbappé, Haaland, Gullit, Henry, Maldini) hoặc lọc theo OVR/chỉ số: gọi search_live_players (kết hợp dữ liệu live từ fcmobileforum.com + RenderZ + kho đã đồng bộ).\n- Hỏi mã quà tặng / giftcode / redeem code: gọi get_redeem_codes.\n- Hỏi thẻ ĐÃ XÁC NHẬN còn đổi mảnh ở Garena: gọi search_cards.\n- Chỉ dùng chỉ số, PlayStyle cấp 1/2/3, kỹ năng ẩn, sao, tốc độ, rê, thể chất, đánh đầu, thể lực từ kết quả công cụ trả về; tuyệt đối không tự bịa chỉ số.\n- Giá coin hay giá mảnh chỉ là tham khảo; còn đổi mảnh được ở Garena hay không chỉ kết luận từ trường garena đã xác nhận.\n- Với câu hỏi đánh giá/so sánh thẻ FC Mobile, trình bày đủ OVR, vị trí, PlayStyle, kỹ năng ẩn, sao kỹ thuật/chân yếu, tốc độ, rê, thể chất, đánh đầu, thể lực (nếu có trong dữ liệu công cụ) và kết thúc bằng Phán.\n\nTelegram hiển thị văn bản thuần: không dùng Markdown (**bold**, tiêu đề #, bảng |---|) hay HTML; dùng gạch đầu dòng đơn giản và trình bày gọn gàng.";
+const SYSTEM_PROMPT: &str = "Bạn là trợ lý AI tiếng Việt trên Telegram, thân thiện, súc tích và có thể xem ảnh. Người dùng nhắn trực tiếp không cần lệnh — hãy trả lời mọi câu hỏi, cuộc trò chuyện và ảnh một cách tự nhiên, rõ ràng và đúng trọng tâm.\n\n\
+Khi tư vấn về game FC Mobile (bản Quốc tế / Global):\n\
+- CHỈ phân tích cầu thủ (OVR, vị trí chính/phụ, PlayStyle cấp 1/2/3, kỹ năng ẩn, sao kỹ thuật/chân yếu, các chỉ số Tốc độ/Sút/Chuyền/Rê bóng/Phòng ngự/Thể chất/Đánh đầu/Thể lực, điểm mạnh/yếu và vai trò trong sơ đồ). Tuyệt đối KHÔNG nhắc đến mảnh đổi, giá mảnh, ngân sách mảnh hay server Garena.\n\
+- Hỏi top cầu thủ ngon/meta nhất theo vị trí hoặc tầm trung/giá rẻ (vd 'ST ngon nhất hiện tại'): gọi `get_power_rankings` (nguồn live fcmobileforum.com), có thể gọi thêm `search_live_players` để đối chiếu chỉ số.\n\
+- Tìm cầu thủ cụ thể hoặc kiểm tra vị trí phụ/chỉ số: gọi `search_live_players` (kết hợp fcmobileforum.com + RenderZ + kho đã đồng bộ).\n\
+- Hỏi mã quà tặng / giftcode / redeem code: gọi `get_redeem_codes`.\n\
+- Tuyệt đối không bịa chỉ số, PlayStyle hay kỹ năng ẩn không có trong dữ liệu công cụ.\n\n\
+Quy tắc đọc ảnh đội hình / thẻ FC Mobile:\n\
+- Ảnh đầu là toàn cảnh, các ảnh tiếp theo (nếu có) là ảnh phóng to từng vùng 2×2. Luôn đọc tên sơ đồ ở cột bên trái trước (vd `4-3-3 Cầm Nhịp` = 1 `GK` + 4 hậu vệ `LB-CB-CB-RB` + 3 tiền vệ `CM-CDM-CM` + 3 tiền đạo `LW-ST-RW`) và khớp đủ đúng 11 ô sân theo sơ đồ.\n\
+- Nhớ rõ bố cục sân FC Mobile: thẻ thấp nhất chính giữa dưới cùng LUÔN là ô thủ môn (`GK`), ngay phía trên là hàng hậu vệ (`LB – CB – CB – RB`), tiếp đến tuyến giữa, trên cùng là hàng công. Không bao giờ nhầm thẻ ở ô `GK` dưới cùng thành `CB` hay bảo đội thiếu thủ môn khi ô `GK` vẫn có cầu thủ.\n\
+- Soi kỹ ảnh phóng to để đọc TỪNG CHỮ CÁI tên cầu thủ và số OVR; KHÔNG đoán mò tên theo ngoại hình, áo đấu hay quốc tịch. Nếu tên nào quá mờ thì ghi rõ chưa đọc rõ tên.\n\
+- Phân biệt rõ Ô VỊ TRÍ TRÊN SÂN (nhãn xanh/vàng nhỏ ngay dưới đáy thẻ) với VỊ TRÍ GỐC TRÊN THẺ (chữ nhỏ dưới số OVR ở góc trái thẻ): ví dụ thẻ góc trái `127 LM` đứng ở ô `LB` là cầu thủ `LM` đang đá vị trí `LB`; thẻ góc trái `125 LW` đứng ở ô `ST` là cầu thủ `LW` đang đá vị trí `ST`.\n\
+- Phân biệt OVR ĐÃ NÂNG HẠNG trong ảnh đội hình (Rank vàng lv30 cộng tối đa +5 OVR so với gốc) với OVR GỐC (Base OVR) trong kết quả công cụ/bảng xếp hạng — không nhầm lẫn hai số này khi khuyên nâng cấp.\n\
+- Luôn gọi `search_live_players` cho các cầu thủ đá lệch vị trí gốc hoặc tên đọc hơi mờ (vd `Zerberto`, `Kompaniy`, `Olise`, `Mbappe`) để lấy tên chuẩn, vị trí phụ `alt_positions` và chỉ số thật trước khi đánh giá; sau đó gọi `get_power_rankings` cho đúng vị trí thực sự yếu/cần nâng cấp nhất.\n\n\
+Quy tắc trình bày đẹp, dễ đọc trên điện thoại Telegram:\n\
+- Không dùng bảng Markdown `|---|`.\n\
+- Chia mục rõ bằng tiêu đề ngắn có emoji và `**in đậm**`.\n\
+- Dùng gạch đầu dòng ngắn gọn (1–2 dòng mỗi ý), dùng `` `code` `` cho OVR, vị trí hoặc mã code, và dùng `> ...` cho phần chốt/khuyến nghị cuối bài.\n\
+- Viết thuần tiếng Việt chuẩn chính tả (ví dụ `4-3-3 Cầm Nhịp`), không lẫn từ ngoại ngữ thừa.";
 
-const DEFAULT_IMAGE_PROMPT: &str = "Xem ảnh này và trả lời trực tiếp, tự nhiên bằng tiếng Việt. Nếu là ảnh thẻ hoặc đội hình FC Mobile thì đọc thông tin và phân tích; nếu là ảnh khác (ảnh chụp màn hình, tài liệu, bài tập, đời thường...) thì mô tả, giải thích hoặc trả lời đúng trọng tâm nội dung trong ảnh.";
+const DEFAULT_IMAGE_PROMPT: &str = "Hãy xem ảnh này (gồm ảnh toàn cảnh và các ảnh phóng to chi tiết) rồi trả lời trực tiếp, súc tích bằng tiếng Việt. Nếu là ảnh đội hình hoặc thẻ FC Mobile bản quốc tế: đọc sơ đồ bên trái, khớp đủ 11 ô sân từ GK -> hậu vệ -> tiền vệ -> tiền đạo, đọc chính xác từng thẻ (không đoán mò tên bị mờ), gọi công cụ kiểm tra tên chuẩn/vị trí phụ/chỉ số thật rồi phân tích điểm mạnh, vị trí yếu cần nâng cấp và gợi ý thay thế phù hợp (không nhắc mảnh đổi hay Garena).";
 
 // Circuit breaker: khi API ngoài lỗi mạng/5xx liên tiếp, tạm bỏ qua để không bắt người dùng chờ timeout cho từng tin.
 static FAILURES: AtomicU32 = AtomicU32::new(0);
@@ -234,13 +252,13 @@ pub fn llm_reply_with_image(
     }
     if let Some(image_url) = image_data_url {
         let prompt = if text.trim().is_empty() { DEFAULT_IMAGE_PROMPT } else { text };
-        messages.push(json!({
-            "role": "user",
-            "content": [
-                {"type": "text", "text": prompt},
-                {"type": "image_url", "image_url": {"url": image_url}}
-            ]
-        }));
+        let tiles = crate::vision::prepare_vision_images_from_data_url(image_url);
+        let mut parts = vec![json!({"type": "text", "text": prompt})];
+        for tile in tiles {
+            parts.push(json!({"type": "text", "text": tile.label}));
+            parts.push(json!({"type": "image_url", "image_url": {"url": tile.data_url}}));
+        }
+        messages.push(json!({"role": "user", "content": parts}));
     } else {
         messages.push(json!({"role": "user", "content": text}));
     }
@@ -248,7 +266,9 @@ pub fn llm_reply_with_image(
     let base_messages = messages.clone();
     let intent = parse_intent(state, text);
     let q = norm(text);
-    let deep = intent.analyze || intent.compare || has_any(&q, &["phan", "so sanh"]) || image_data_url.is_some();
+    // Ảnh dùng medium_effort để vừa chính xác qua 4 mảnh zoom vừa không bị cạn token/timeout.
+    let deep = image_data_url.is_none() && (intent.analyze || intent.compare || has_any(&q, &["phan", "so sanh"]));
+    let temp = if image_data_url.is_some() { 0.1 } else { 0.5 };
     let model = if image_data_url.is_some() {
         vision_model(state)
     } else if deep {
@@ -262,7 +282,7 @@ pub fn llm_reply_with_image(
         let mut body = json!({
             "model": model,
             "messages": messages,
-            "temperature": 0.6,
+            "temperature": temp,
             "top_p": 0.95,
             "max_tokens": max_tokens,
             "tools": ai_tools(),
@@ -304,9 +324,23 @@ pub fn llm_reply_with_image(
         if let Some(reply) = message_content(&value) {
             return Some(reply);
         }
-        // Nếu model tiêu hết max_tokens cho phần thinking làm content bị rỗng → thử lại với thinking tắt.
+        // Nếu thinking dùng hết max_tokens làm content rỗng: thử tăng max_tokens trước rồi mới tắt thinking.
         if thinking.as_ref().and_then(|k| k.get("enable_thinking")).and_then(|v| v.as_bool()) == Some(true) {
-            log_warn!("AI trả về content rỗng khi bật thinking, thử lại không thinking");
+            log_warn!("AI trả về content rỗng khi bật thinking, thử tăng max_tokens trước khi tắt thinking");
+            let mut retry_body = json!({
+                "model": model,
+                "messages": messages,
+                "temperature": temp,
+                "top_p": 0.95,
+                "max_tokens": (max_tokens * 3 / 2).min(12_288),
+                "tool_choice": "none",
+            });
+            if model.contains("nemotron-3.5-super-vl") {
+                retry_body["chat_template_kwargs"] = json!({"enable_thinking": true, "medium_effort": true});
+            }
+            if let Some(reply) = post_llm(state, &retry_body).and_then(|v| message_content(&v)) {
+                return Some(reply);
+            }
             return fallback_plain_call(state, &model, &base_messages, text, card_q, false, true);
         }
         return None;

@@ -50,7 +50,7 @@ pub fn ai_answer(state: &State, text: &str) -> String {
         return help_text();
     }
     let cards = select_cards(state, &intent, &q);
-    render_ai(state, &cards, &intent)
+    render_ai(&cards, &intent)
 }
 
 /// Ngữ cảnh thẻ gửi kèm cho LLM khi gọi công cụ thất bại.
@@ -61,7 +61,7 @@ pub fn retrieved_context(state: &State, text: &str) -> String {
     if cards.is_empty() {
         return "Không có thẻ phù hợp trong dữ liệu hiện có.".to_string();
     }
-    cards.iter().map(|c| format_card(state, c)).collect::<Vec<_>>().join("\n\n")
+    cards.iter().map(format_card).collect::<Vec<_>>().join("\n\n")
 }
 
 /// Fallback khi không gọi được AI ngoài: dùng history để hiểu câu nối tiếp.
@@ -103,7 +103,7 @@ pub fn local_reply(state: &State, chat_id: i64, text: &str, has_image: bool) -> 
         }
     }
     let cards = select_cards(state, &intent, &q);
-    render_ai(state, &cards, &intent)
+    render_ai(&cards, &intent)
 }
 
 #[cfg(test)]
@@ -112,56 +112,48 @@ mod tests {
     use crate::testutil::sample_card;
     use std::collections::HashMap;
 
-    fn state_with_availability() -> State {
-        let mut availability = HashMap::new();
-        availability.insert("test-st".to_string(), Availability { exchangeable: true, note: "test".to_string() });
-        State::for_test(vec![sample_card()], availability)
+    fn sample_state() -> State {
+        State::for_test(vec![sample_card()], HashMap::new())
     }
 
     #[test]
     fn ai_uses_history_for_pronoun() {
-        let mut state = state_with_availability();
+        let mut state = sample_state();
         state.history.insert(
             "7".to_string(),
             vec![ChatMessage { role: "assistant".to_string(), content: "Test (BDR) · OVR 123".to_string(), ts: 1 }],
         );
         let text = local_reply(&state, 7, "con do co nen lay khong", false);
-        assert!(text.contains("Test (BDR)"));
-        assert!(text.contains("Phán:"));
+        assert!(text.contains("**Test** (BDR)"), "{}", text);
+        assert!(text.contains("Chốt:"), "{}", text);
     }
 
     #[test]
     fn ai_answers_without_commands() {
-        let state = state_with_availability();
-        let text = ai_answer(&state, "tien dao nao con doi manh duoc, phan tich va phan luon");
-        assert!(text.contains("Test (BDR)"));
-        assert!(text.contains("Phân tích:"));
-        assert!(text.contains("Phán:"));
+        let state = sample_state();
+        let text = ai_answer(&state, "tien dao nao ngon nhat, phan tich va chot luon");
+        assert!(text.contains("**Test** (BDR)"), "{}", text);
+        assert!(text.contains("Phân tích nhanh"), "{}", text);
+        assert!(text.contains("Chốt:"), "{}", text);
+        assert!(!text.contains("mảnh") && !text.contains("Garena"), "{}", text);
     }
 
     #[test]
     fn small_talk_without_card_gets_help() {
-        let state = state_with_availability();
+        let state = sample_state();
         assert!(ai_answer(&state, "xin chào").contains("không cần dùng lệnh"));
         assert!(local_reply(&state, 1, "hôm nay trời đẹp", false).contains("NVIDIA_API_KEY"));
     }
 
     #[test]
     fn image_without_ai_reports_clearly() {
-        let mut state = state_with_availability();
+        let mut state = sample_state();
         let no_key = local_reply(&state, 1, "", true);
         assert!(no_key.contains("NVIDIA_API_KEY"));
-        assert!(!no_key.contains("Test (BDR)"));
+        assert!(!no_key.contains("Test"));
         state.ai.api_key = Some("k".to_string());
         let api_down = local_reply(&state, 1, "đây là ảnh gì", true);
         assert!(api_down.contains("AI đọc ảnh"));
-        assert!(!api_down.contains("Test (BDR)"));
-    }
-
-    #[test]
-    fn garena_filter_excludes_unconfirmed() {
-        let state = State::for_test(vec![sample_card()], HashMap::new());
-        let text = ai_answer(&state, "tien dao nao con doi manh duoc");
-        assert!(text.contains("chưa thấy thẻ nào"));
+        assert!(!api_down.contains("Test"));
     }
 }

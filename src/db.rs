@@ -230,6 +230,7 @@ pub fn load_availability_db(conn: &Connection) -> Result<HashMap<String, Availab
     Ok(out)
 }
 
+#[cfg(test)]
 pub fn set_availability(state: &mut State, card_id: &str, item: Availability) -> Result<()> {
     state.conn.execute(
         "INSERT INTO availability (card_id, exchangeable, note) VALUES (?1, ?2, ?3)

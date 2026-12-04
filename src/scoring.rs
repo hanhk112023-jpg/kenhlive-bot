@@ -3,14 +3,6 @@ use crate::models::*;
 use crate::text::fold;
 use std::cmp::Ordering;
 
-pub fn garena_label(state: &State, card: &Card) -> String {
-    match state.availability.get(&card.id) {
-        Some(a) if a.exchangeable => "Garena: còn đổi mảnh được (đã xác nhận)".to_string(),
-        Some(_) => "Garena: không còn đổi mảnh được (đã xác nhận)".to_string(),
-        None => "Garena: chưa xác nhận còn đổi mảnh được".to_string(),
-    }
-}
-
 pub fn weakness(card: &Card) -> Option<String> {
     let mut notes = Vec::new();
     if card.substats.stamina <= 82 {
@@ -203,18 +195,16 @@ pub fn sort_by_score(cards: &mut [Card], intent: &Intent) {
     cards.sort_by(|a, b| score_ai(b, intent).partial_cmp(&score_ai(a, intent)).unwrap_or(Ordering::Equal));
 }
 
-pub fn passes_filters(state: &State, c: &Card, intent: &Intent) -> bool {
+pub fn passes_filters(c: &Card, intent: &Intent) -> bool {
     intent.position.as_deref().map(|p| matches_position(c, p)).unwrap_or(true)
-        && intent.max_shards.map(|m| c.shards <= m).unwrap_or(true)
         && intent.min_ovr.map(|m| c.ovr >= m).unwrap_or(true)
         && intent.max_ovr.map(|m| c.ovr <= m).unwrap_or(true)
-        && (!intent.garena_only || state.availability.get(&c.id).map(|a| a.exchangeable).unwrap_or(false))
 }
 
-/// Lọc theo vị trí/OVR/ngân sách/Garena rồi xếp hạng theo `score_ai`
-/// (trước đây xếp hạng bỏ qua lối chơi nên PlayStyle người dùng yêu cầu không ảnh hưởng top-N).
+/// Lọc theo vị trí/OVR rồi xếp hạng theo `score_ai`
+/// để PlayStyle người dùng yêu cầu luôn ảnh hưởng trực tiếp tới top-N.
 pub fn recommend(state: &State, intent: &Intent, limit: usize) -> Vec<Card> {
-    let mut cards: Vec<Card> = state.cards.iter().filter(|c| passes_filters(state, c, intent)).cloned().collect();
+    let mut cards: Vec<Card> = state.cards.iter().filter(|c| passes_filters(c, intent)).cloned().collect();
     sort_by_score(&mut cards, intent);
     cards.truncate(limit);
     cards
@@ -255,15 +245,10 @@ pub fn strengths(card: &Card) -> Vec<String> {
     out
 }
 
-pub fn risks(state: &State, card: &Card) -> Vec<String> {
+pub fn risks(card: &Card) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(w) = weakness(card) {
         out.push(w);
-    }
-    match state.availability.get(&card.id) {
-        Some(a) if !a.exchangeable => out.push("Garena đã xác nhận không còn đổi mảnh được".to_string()),
-        None => out.push("chưa xác nhận còn đổi mảnh được ở Garena".to_string()),
-        _ => {}
     }
     if card.playstyles.is_empty() {
         out.push("PlayStyle chưa rõ trong dữ liệu".to_string());
@@ -274,23 +259,14 @@ pub fn risks(state: &State, card: &Card) -> Vec<String> {
     out
 }
 
-pub fn verdict(state: &State, card: &Card, intent: &Intent) -> String {
-    let garena_ok = state.availability.get(&card.id).map(|a| a.exchangeable).unwrap_or(false);
-    if intent.garena_only && !garena_ok {
-        return "chưa nên chốt, vì chưa xác nhận còn đổi mảnh được ở Garena".to_string();
-    }
-    if let Some(max) = intent.max_shards {
-        if card.shards > max {
-            return "vượt ngân sách mảnh bạn đưa".to_string();
-        }
-    }
+pub fn verdict(card: &Card, intent: &Intent) -> String {
     let score = score_ai(card, intent);
     if score >= 150.0 {
-        "nên lấy, đây là lựa chọn mạnh theo tiêu chí đã xét".to_string()
+        "nên lấy, đây là lựa chọn rất mạnh theo tiêu chí đã xét".to_string()
     } else if score >= 130.0 {
         "đáng cân nhắc, hợp nếu đúng lối chơi bạn muốn".to_string()
     } else {
-        "chưa ưu tiên, chỉ lấy khi thiếu lựa chọn tốt hơn".to_string()
+        "chưa ưu tiên, chỉ dùng tạm hoặc chọn phương án khác tốt hơn".to_string()
     }
 }
 
@@ -330,16 +306,18 @@ mod tests {
     }
 
     #[test]
-    fn filters_apply_ovr_range_and_budget() {
-        let mut cheap = sample_card();
-        cheap.id = "cheap".into();
-        cheap.ovr = 122;
-        cheap.shards = 2500;
-        let state = State::for_test(vec![sample_card(), cheap], HashMap::new());
-        let intent = parse_intent_for(&state.cards, "tìm ST 122-122 dưới 3000 mảnh");
+    fn filters_apply_ovr_range() {
+        let mut lower = sample_card();
+        lower.id = "lower".into();
+        lower.ovr = 121;
+        let mut mid = sample_card();
+        mid.id = "mid".into();
+        mid.ovr = 122;
+        let state = State::for_test(vec![sample_card(), lower, mid], HashMap::new());
+        let intent = parse_intent_for(&state.cards, "tìm ST 122-122");
         let got = recommend(&state, &intent, 5);
         assert_eq!(got.len(), 1);
-        assert_eq!(got[0].id, "cheap");
+        assert_eq!(got[0].id, "mid");
     }
 
     #[test]

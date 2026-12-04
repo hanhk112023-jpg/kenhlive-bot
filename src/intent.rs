@@ -5,10 +5,8 @@ use crate::text::{has, has_any, norm};
 pub struct Intent {
     /// `None` = người dùng không nói vị trí: khi đó mỗi thẻ được chấm theo vị trí chính của nó.
     pub position: Option<String>,
-    pub max_shards: Option<i64>,
     pub min_ovr: Option<i32>,
     pub max_ovr: Option<i32>,
-    pub garena_only: bool,
     pub styles: Vec<String>,
     pub mentioned: Vec<Card>,
     pub compare: bool,
@@ -97,34 +95,29 @@ fn parse_amount(token: &str) -> Option<i64> {
     digits_only(&stripped)
 }
 
-/// Rút min/max OVR và ngân sách mảnh từ câu (đã fold, còn nguyên dấu `-`, `.`).
-/// - `123` hoặc `trên 122` → min OVR; `122-123` → khoảng OVR;
-/// - `3000`, `3k`, `dưới 3.000 mảnh` → ngân sách mảnh tối đa.
-pub fn parse_numeric_filters(folded: &str) -> (Option<i32>, Option<i32>, Option<i64>) {
-    let (mut min_ovr, mut max_ovr, mut max_shards) = (None, None, None);
+/// Rút min/max OVR từ câu (đã fold, còn nguyên dấu `-`, `.`).
+/// - `123` hoặc `trên 122` → min OVR; `122-123` → khoảng OVR.
+pub fn parse_numeric_filters(folded: &str) -> (Option<i32>, Option<i32>) {
+    let (mut min_ovr, mut max_ovr) = (None, None);
     for raw in folded.split_whitespace() {
         let token = raw.trim_matches(|c: char| !c.is_alphanumeric() && c != '-');
         if let Some((a, b)) = token.split_once('-') {
             if let (Some(a), Some(b)) = (parse_amount(a), parse_amount(b)) {
                 let (lo, hi) = (a.min(b), a.max(b));
-                if (100..=130).contains(&lo) && (100..=130).contains(&hi) {
+                if (100..=140).contains(&lo) && (100..=140).contains(&hi) {
                     min_ovr = Some(lo as i32);
                     max_ovr = Some(hi as i32);
-                } else if lo >= 500 {
-                    max_shards = Some(hi);
                 }
                 continue;
             }
         }
         if let Some(n) = parse_amount(token) {
-            if (100..=130).contains(&n) {
+            if (100..=140).contains(&n) {
                 min_ovr = Some(n as i32);
-            } else if n >= 500 {
-                max_shards = Some(n);
             }
         }
     }
-    (min_ovr, max_ovr, max_shards)
+    (min_ovr, max_ovr)
 }
 
 pub fn parse_intent_for(cards: &[Card], text: &str) -> Intent {
@@ -132,21 +125,10 @@ pub fn parse_intent_for(cards: &[Card], text: &str) -> Intent {
     let mentioned = mentioned_cards(cards, &q);
     let explicit = detect_position(&q).map(|p| p.to_string());
     let position = explicit.or_else(|| mentioned.first().map(|c| c.position.clone()));
-    let garena_only = has_any(&q, &["con doi manh", "doi manh duoc", "garena", "trong hop dong"]);
-    let (min_ovr, max_ovr, max_shards) = parse_numeric_filters(&crate::text::fold(text));
+    let (min_ovr, max_ovr) = parse_numeric_filters(&crate::text::fold(text));
     let compare = has_any(&q, &["so sanh", "vs", "hon", "chon con nao"]) || mentioned.len() >= 2;
     let analyze = has_any(&q, &["phan tich", "danh gia", "co nen", "ngon khong", "phan", "the nao", "review"]);
-    Intent {
-        position,
-        max_shards,
-        min_ovr,
-        max_ovr,
-        garena_only,
-        styles: detect_styles(&q),
-        mentioned,
-        compare,
-        analyze,
-    }
+    Intent { position, min_ovr, max_ovr, styles: detect_styles(&q), mentioned, compare, analyze }
 }
 
 pub fn parse_intent(state: &State, text: &str) -> Intent {
@@ -158,12 +140,10 @@ pub fn is_card_question(cards: &[Card], text: &str) -> bool {
     if !mentioned_cards(cards, &q).is_empty() {
         return true;
     }
-    let (min_ovr, _, max_shards) = parse_numeric_filters(&crate::text::fold(text));
-    if has(&q, "manh") && (max_shards.is_some() || has_any(&q, &["doi manh", "gia manh", "ngan sach", "manh sieu sao"]))
+    let (min_ovr, _) = parse_numeric_filters(&crate::text::fold(text));
+    if min_ovr.is_some()
+        && has_any(&q, &["ovr", "st", "rw", "lw", "cm", "cdm", "lm", "rm", "cb", "rb", "lb", "gk", "cam"])
     {
-        return true;
-    }
-    if min_ovr.is_some() && has_any(&q, &["ovr", "st", "rw", "lw", "cm", "cdm", "cb", "rb", "lb", "gk", "cam"]) {
         return true;
     }
     has_any(
@@ -171,7 +151,9 @@ pub fn is_card_question(cards: &[Card], text: &str) -> bool {
         &[
             "fc mobile",
             "fcmhub",
+            "fcmobileforum",
             "cau thu",
+            "doi hinh",
             "ovr",
             "playstyle",
             "ky nang an",
@@ -180,14 +162,14 @@ pub fn is_card_question(cards: &[Card], text: &str) -> bool {
             "tien ve",
             "trung ve",
             "thu mon",
-            "garena",
-            "doi manh",
-            "gia manh",
-            "the mau",
+            "redeem",
+            "giftcode",
             "st",
             "rw",
             "lw",
             "cdm",
+            "lm",
+            "rm",
             "cb",
             "rb",
             "lb",
@@ -215,15 +197,12 @@ mod tests {
     use crate::testutil::sample_card;
 
     #[test]
-    fn numeric_filters_range_budget_and_k() {
+    fn numeric_filters_parse_ovr_and_ignore_non_ovr_amounts() {
         let f = |s: &str| parse_numeric_filters(&crate::text::fold(s));
-        // Trước đây "122-123" bị đọc thành 122123 mảnh.
-        assert_eq!(f("tìm ST 122-123 thiên tốc độ"), (Some(122), Some(123), None));
-        assert_eq!(f("hậu vệ phải tốt nhất dưới 3000 mảnh"), (None, None, Some(3000)));
-        assert_eq!(f("tiền đạo dưới 3k mảnh"), (None, None, Some(3000)));
-        assert_eq!(f("ST 60.984 mảnh ovr 123"), (Some(123), None, Some(60984)));
-        assert_eq!(f("tiền đạo nào còn đổi mảnh được"), (None, None, None));
-        assert_eq!(f("tìm 2000-5000 mảnh"), (None, None, Some(5000)));
+        assert_eq!(f("tìm ST 122-123 thiên tốc độ"), (Some(122), Some(123)));
+        assert_eq!(f("ST ovr 125"), (Some(125), None));
+        assert_eq!(f("tìm cầu thủ giá 3000"), (None, None));
+        assert_eq!(f("tìm ST tốt nhất"), (None, None));
     }
 
     #[test]
@@ -290,8 +269,8 @@ mod tests {
         assert!(!is_card_question(&cards, "cơn bão này mạnh quá"));
         assert!(!is_card_question(&cards, "món ăn yêu thích của bạn là gì"));
         assert!(!is_card_question(&cards, "nhà mình mới sơn lại"));
-        assert!(is_card_question(&cards, "tiền đạo nào còn đổi mảnh được"));
-        assert!(is_card_question(&cards, "dưới 3000 mảnh có con nào"));
+        assert!(is_card_question(&cards, "tiền đạo nào đáng mua nhất"));
+        assert!(is_card_question(&cards, "phân tích đội hình 4-3-3"));
         assert!(is_card_question(&cards, "Test có nên lấy không"));
     }
 }

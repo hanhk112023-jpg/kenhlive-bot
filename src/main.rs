@@ -2,16 +2,20 @@
 //!
 //! Cấu trúc module:
 //! - `models`   : kiểu dữ liệu dùng chung và `State`
-//! - `db`       : SQLite (thẻ, Garena, history, yêu thích, offset)
+//! - `db`       : SQLite (thẻ, history, yêu thích, offset)
 //! - `text`     : chuẩn hoá tiếng Việt, log, che bí mật
-//! - `intent`   : hiểu câu hỏi (vị trí, OVR, ngân sách, lối chơi)
+//! - `format`   : chuyển Markdown sang Telegram HTML dễ đọc
+//! - `intent`   : hiểu câu hỏi (vị trí, OVR, lối chơi)
 //! - `scoring`  : chấm điểm và xếp hạng thẻ
 //! - `render`   : trình bày thẻ, so sánh
 //! - `answer`   : chọn thẻ và trả lời bằng logic nội bộ
+//! - `vision`   : chia vùng 2×2 độ phân giải cao cho ảnh lớn
+//! - `fcmforum` : đọc bảng xếp hạng, thẻ mới & redeem code fcmobileforum.com
 //! - `fcmhub`   : đọc/ phân tích trang thẻ FCMHub
-//! - `tools`    : công cụ cho AI (search_cards, search_fcmhub, get_card)
+//! - `renderz`  : đồng bộ dữ liệu thẻ FC Mobile
+//! - `tools`    : công cụ cho AI
 //! - `llm`      : gọi API AI, retry, circuit breaker
-//! - `handler`  : xử lý tin nhắn, yêu thích, xác nhận Garena
+//! - `handler`  : xử lý tin nhắn, yêu thích
 //! - `telegram` : vòng lặp long-polling, nút bấm, giới hạn tốc độ
 //! - `http`     : HTTP agent có timeout
 
@@ -19,6 +23,7 @@ mod answer;
 mod db;
 mod fcmforum;
 mod fcmhub;
+mod format;
 mod handler;
 mod http;
 mod intent;
@@ -30,6 +35,7 @@ mod scoring;
 mod telegram;
 mod text;
 mod tools;
+mod vision;
 
 #[cfg(test)]
 mod testutil;
@@ -45,6 +51,15 @@ fn main() -> Result<()> {
             println!("{}", handler::ai_reply(&mut state, 0, &args[1..].join(" ")));
             return Ok(());
         }
+        if args[0] == "--ask-image" {
+            let path = args.get(1).ok_or_else(|| anyhow!("thiếu đường dẫn ảnh"))?;
+            let bytes = std::fs::read(path)?;
+            let mime = telegram::detect_image_mime(&bytes, None);
+            let data_url = format!("data:{};base64,{}", mime, llm::base64_encode(&bytes));
+            let question = args.get(2..).map(|s| s.join(" ")).unwrap_or_default();
+            println!("{}", handler::ai_reply_with_image(&mut state, 0, &question, Some(&data_url)));
+            return Ok(());
+        }
         if args[0] == "--import-url" {
             let url = args.get(1).ok_or_else(|| anyhow!("thiếu URL"))?;
             let card = fcmhub::import_card_url(url)?;
@@ -56,11 +71,7 @@ fn main() -> Result<()> {
             let n = renderz::sync_live_catalog(&mut state, per_pos)?;
             let seed_json = serde_json::to_string(&state.cards)?;
             std::fs::write("data/seed_cards.json", seed_json)?;
-            println!(
-                "Đã đồng bộ {} thẻ thật từ RenderZ vào SQLite và data/seed_cards.json (tổng {} thẻ).",
-                n,
-                state.cards.len()
-            );
+            println!("Đã đồng bộ {} thẻ thật vào SQLite và data/seed_cards.json (tổng {} thẻ).", n, state.cards.len());
             return Ok(());
         }
         let text = args.join(" ");
@@ -70,10 +81,8 @@ fn main() -> Result<()> {
     match env::var("TELEGRAM_BOT_TOKEN") {
         Ok(token) if !token.trim().is_empty() => telegram::run_telegram(&mut state, token.trim()),
         _ => {
-            println!(
-                "Chưa có TELEGRAM_BOT_TOKEN. Chạy thử CLI:\n cargo run -- --ask \"tien dao nao con doi manh duoc\""
-            );
-            println!("\n{}", answer::ai_answer(&state, "tien dao nao con doi manh duoc"));
+            println!("Chưa có TELEGRAM_BOT_TOKEN. Chạy thử CLI:\n cargo run -- --ask \"ST ngon nhất hiện tại\"");
+            println!("\n{}", answer::ai_answer(&state, "ST ngon nhất hiện tại"));
             Ok(())
         }
     }

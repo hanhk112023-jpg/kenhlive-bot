@@ -174,6 +174,7 @@ pub fn has_any(q: &str, phrases: &[&str]) -> bool {
     phrases.iter().any(|p| has(q, p))
 }
 
+#[cfg(test)]
 pub fn format_shards(n: i64) -> String {
     let digits = n.unsigned_abs().to_string();
     let groups: Vec<&str> = digits.as_bytes().rchunks(3).rev().map(|c| std::str::from_utf8(c).unwrap_or("")).collect();
