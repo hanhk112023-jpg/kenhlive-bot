@@ -21,6 +21,14 @@ on:
         description: "Cách render widget: own | safe"
         required: false
         default: "own"
+      blockads:
+        description: "Chặn host quảng cáo: 1 | 0"
+        required: false
+        default: "1"
+      closepop:
+        description: "Đóng cửa sổ popunder: 1 | 0"
+        required: false
+        default: "1"
       os:
         description: "OS của UA: windows | linux | macos"
         required: false
@@ -79,6 +87,8 @@ jobs:
           CAMOUFOX_WEBGL_MODE: ${{ inputs.webgl || 'software' }}
           CAMOUFOX_PREFS: ${{ inputs.prefs || 'current' }}
           CAMOUFOX_RENDER: ${{ inputs.render || 'own' }}
+          VN_BLOCK_ADS: ${{ inputs.blockads || '1' }}
+          VN_CLOSE_POPUNDERS: ${{ inputs.closepop || '1' }}
           # The one run that produced a real token (47519864837) ran with a
           # Windows UA, on a Linux runner. Pinning the UA to the host OS was a
           # guess; the measured baseline was Windows, so use it.

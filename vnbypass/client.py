@@ -189,6 +189,8 @@ class ClientConfig:
     webgl_mode: str = "software"
     prefs_profile: str = "current"
     render_mode: str = "own"
+    block_ads: bool = True
+    close_popunders: bool = True
     headless: Any = "virtual"        # "virtual" | True | False
     humanize: Any = True
     locale: str = "vi-VN"
@@ -233,9 +235,11 @@ class Client:
         # re-issues the request, and the challenge endpoint reported
         # NS_BINDING_ABORTED and never produced a token. With per-host
         # patterns, Turnstile's own requests are never intercepted at all.
-        for ad in AD_HOSTS:
-            await page.route(f"**://{ad}/**", self._block_ad)
-        page.context.on("page", self._close_extra_page)
+        if self.cfg.block_ads:
+            for ad in AD_HOSTS:
+                await page.route(f"**://{ad}/**", self._block_ad)
+        if self.cfg.close_popunders:
+            page.context.on("page", self._close_extra_page)
         await page.add_init_script(js.TURNSTILE_MIRROR)
         page.set_default_timeout(30_000)
         page.set_default_navigation_timeout(45_000)

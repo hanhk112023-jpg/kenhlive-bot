@@ -113,6 +113,8 @@ async def diagnose_backend(backend: str) -> bool:
             webgl_mode=os.environ.get("CAMOUFOX_WEBGL_MODE", "software").strip() or "software",
             prefs_profile=os.environ.get("CAMOUFOX_PREFS", "current").strip() or "current",
             render_mode=os.environ.get("CAMOUFOX_RENDER", "own").strip() or "own",
+            block_ads=os.environ.get("VN_BLOCK_ADS", "1") == "1",
+            close_popunders=os.environ.get("VN_CLOSE_POPUNDERS", "1") == "1",
         )
     )
     console: list[str] = []
