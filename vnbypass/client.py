@@ -52,6 +52,37 @@ CHALLENGE_HOSTS = ("challenges.cloudflare.com",)
 CHALLENGE_PATHS = ("/recaptcha",)
 MAX_BLANK_WINDOWS = 3
 
+# WebGL inside the Turnstile challenge iframe.
+#
+# The runner has no GPU: Firefox falls back to software rendering and the
+# context is lost ("WebGL context was lost", logged from
+# challenge-platform/h/g/turnstile/f/av0/rch/...), which the challenge treats
+# as a broken client. camoufox turns on webrender and forces acceleration,
+# so the loss is coming from the accelerated path with no device behind it.
+# Three modes, picked by measurement:
+#   "off"      - no WebGL at all; the challenge skips the GPU probe
+#   "software" - WebRender in software, no GPU process, context stays alive
+#   "accel"    - camoufox's default (webrender + forced acceleration)
+WEBGL_MODES = ("off", "software", "accel")
+
+WEBGL_PREFS: dict[str, Any] = {
+    "off": {
+        "webgl.disabled": True,
+        "webgl.force-enabled": False,
+    },
+    "software": {
+        "webgl.disabled": False,
+        "webgl.force-enabled": True,
+        "gfx.webrender.software": True,
+        "gfx.webrender.all": True,
+        "gfx.canvas.accelerated": False,
+        "gfx.canvas.accelerated.force-enabled": False,
+        "layers.acceleration.force-enabled": False,
+        "gfx.x11-egl.enabled": False,
+    },
+    "accel": {},
+}
+
 # Prefs Turnstile cannot work without. Every entry here exists because the
 # challenge fails, silently, when it is left at its Firefox default.
 TURNSTILE_PREFS: dict[str, Any] = {
@@ -130,6 +161,7 @@ class ClientConfig:
     # with Turnstile error 600010, firefox never finishes the challenge.
     backend: str = "camoufox"        # camoufox | chromium | firefox
     block_webgl: bool = False
+    webgl_mode: str = "software"
     headless: Any = "virtual"        # "virtual" | True | False
     humanize: Any = True
     locale: str = "vi-VN"
@@ -211,7 +243,7 @@ class Client:
             # filter lists break Turnstile outright: api.js never loads, so
             # window.turnstile stays undefined and no token is ever issued.
             "exclude_addons": [DefaultAddons.UBO],
-            "block_webgl": self.cfg.block_webgl,
+            "block_webgl": self.cfg.block_webgl or self.cfg.webgl_mode == "off",
             # Firefox's own protections are the second blocker, and the subtler
             # one. Enhanced Tracking Protection blocks the Turnstile iframe from
             # reading canvas ("Blocked ... third party from extracting canvas
@@ -219,7 +251,10 @@ class Client:
             # userContext, so the challenge aborts, the iframe is torn down and
             # the widget retries forever without issuing a token. Turnstile needs
             # unpartitioned third-party storage and canvas access to work at all.
-            "firefox_user_prefs": TURNSTILE_PREFS,
+            "firefox_user_prefs": {
+                **TURNSTILE_PREFS,
+                **WEBGL_PREFS.get(self.cfg.webgl_mode, {}),
+            },
             # disable_coop is deliberate; silence camoufox's leak warning for it.
             "i_know_what_im_doing": True,
         }

@@ -9,6 +9,10 @@ on:
         description: "Bypass thật một link sau khi chẩn đoán (bỏ trống để chỉ chẩn đoán)"
         required: false
         default: ""
+      webgl:
+        description: "Chế độ WebGL: off | software | accel"
+        required: false
+        default: "software"
 
 permissions:
   contents: read
@@ -63,6 +67,7 @@ jobs:
           CAMOUFOX_OS: linux
           DIAGNOSE_BACKENDS: camoufox
           CAMOUFOX_BLOCK_WEBGL: ${{ vars.CAMOUFOX_BLOCK_WEBGL || '0' }}
+          CAMOUFOX_WEBGL_MODE: ${{ inputs.webgl || 'software' }}
           LOG_LEVEL: INFO
         run: xvfb-run -a python tools/probe.py --diagnose
 

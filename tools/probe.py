@@ -83,6 +83,7 @@ async def diagnose_backend(backend: str) -> bool:
             os_list=os.environ.get("CAMOUFOX_OS", "").strip().lower() or None,
             turnstile_timeout=45,
             block_webgl=os.environ.get("CAMOUFOX_BLOCK_WEBGL", "0") == "1",
+            webgl_mode=os.environ.get("CAMOUFOX_WEBGL_MODE", "software").strip() or "software",
         )
     )
     console: list[str] = []

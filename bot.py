@@ -72,6 +72,7 @@ class Config:
     backend: str = "camoufox"
     os_list: str | None = None
     block_webgl: bool = False
+    webgl_mode: str = "software"
     geoip: bool = False
     min_interval: float = 6.0
     user_cooldown: float = 20.0
@@ -101,6 +102,7 @@ class Config:
             backend=os.environ.get("BROWSER_BACKEND", "camoufox").strip().lower(),
             os_list=os.environ.get("CAMOUFOX_OS", "").strip().lower() or None,
             block_webgl=os.environ.get("CAMOUFOX_BLOCK_WEBGL", "0") == "1",
+            webgl_mode=os.environ.get("CAMOUFOX_WEBGL_MODE", "software").strip() or "software",
             geoip=os.environ.get("CAMOUFOX_GEOIP", "0") == "1",
             min_interval=float(os.environ.get("MIN_SUBMIT_INTERVAL", "6")),
             user_cooldown=float(os.environ.get("USER_COOLDOWN", "20")),
@@ -766,6 +768,7 @@ async def main() -> int:
         headless=cfg.headless,
         os_list=cfg.os_list,
         block_webgl=cfg.block_webgl,
+        webgl_mode=cfg.webgl_mode,
         backend=cfg.backend,
         proxy=proxy_from_url(cfg.proxy) if cfg.proxy else None,
         geoip=cfg.geoip,
