@@ -82,14 +82,34 @@ def _match(host: str, platforms: tuple[str, ...]) -> Match:
     return Match(host=host, known=True, platforms=platforms, engine=_FAMILY.get(platforms[0], ""))
 
 
-def search(query: str, limit: int = 20) -> list[tuple[str, str, str]]:
-    """Substring search over platform names and domains. Returns (platform, domain, family)."""
-    needle = query.strip().lower()
-    rows: list[tuple[str, str, str]] = []
+PLATFORM_COUNT = len({platform for _, platform, _ in ENGINES})
+DOMAIN_COUNT = len({domain.split("/")[0].lower() for _, _, domains in ENGINES for domain in domains})
+
+
+def catalogue() -> list[tuple[str, tuple[str, ...], str]]:
+    """Every platform with all of its domains, one entry per platform name.
+
+    A platform can be listed under two families (link4m is both a dedicated
+    engine and a shortener), so the domains are merged and the first family
+    wins.
+    """
+    merged: dict[str, list[str]] = {}
+    families: dict[str, str] = {}
     for family, platform, domains in ENGINES:
-        for domain in domains:
-            haystack = f"{platform.lower()} {domain.lower()}"
-            if not needle or needle in haystack:
-                rows.append((platform, domain, family))
-                break
+        merged.setdefault(platform, []).extend(domains)
+        families.setdefault(platform, family)
+    return [
+        (platform, tuple(dict.fromkeys(domains)), families[platform])
+        for platform, domains in merged.items()
+    ]
+
+
+def search(query: str, limit: int = 200) -> list[tuple[str, tuple[str, ...], str]]:
+    """Substring search over platform names and domains."""
+    needle = query.strip().lower()
+    rows: list[tuple[str, tuple[str, ...], str]] = []
+    for platform, domains, family in catalogue():
+        haystack = f"{platform.lower()} {' '.join(d.lower() for d in domains)}"
+        if not needle or needle in haystack:
+            rows.append((platform, domains, family))
     return rows[:limit]

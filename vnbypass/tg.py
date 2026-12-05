@@ -158,6 +158,10 @@ class Telegram:
             commands=[{"command": name, "description": text} for name, text in commands],
         )
 
+    async def delete_commands(self) -> None:
+        """Clear whatever an earlier bot on this token left in the `/` menu."""
+        await self.call("deleteMyCommands")
+
     async def set_description(self, description: str) -> None:
         await self.call("setMyDescription", description=description[:512])
 

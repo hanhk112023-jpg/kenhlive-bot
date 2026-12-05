@@ -17,9 +17,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from vnbypass import hosts, support
+from vnbypass import hosts, support, system
 from vnbypass.client import BypassError, Client, ClientConfig, RateLimited, Result, proxy_from_url
-from vnbypass.supported import DOMAIN_COUNT, PLATFORM_COUNT
 from vnbypass.tg import Conflict, Telegram, TelegramError
 
 log = logging.getLogger("vnbot")
@@ -36,11 +35,12 @@ HELP = (
     "<b>Vnbypass bot</b>\n\n"
     "Gửi một link bị khoá (link4m, linkvertise, lootlabs, rekonise…) — bot trả về link đích.\n\n"
     "<b>Lệnh</b>\n"
-    "/check <code>&lt;url&gt;</code> — chỉ kiểm tra link có được hỗ trợ không\n"
-    "/supported <code>[từ khoá]</code> — danh sách nền tảng hỗ trợ\n"
+    "/support <code>[từ khoá]</code> — danh sách link được hỗ trợ\n"
+    "/check <code>&lt;url&gt;</code> — kiểm tra một link, không chạy bypass\n"
+    "/ping — thời gian hoạt động và cấu hình máy\n"
     "/status — trạng thái hàng đợi\n"
     "/id — id Telegram của bạn\n\n"
-    f"Danh sách hiện tại: {PLATFORM_COUNT} nền tảng · {DOMAIN_COUNT} domain.\n"
+    f"Danh sách hiện tại: {support.PLATFORM_COUNT} nền tảng · {support.DOMAIN_COUNT} domain.\n"
     "Mọi link đều được thử, kể cả host ngoài danh sách.\n"
     "Nếu kết quả vẫn là một link rút gọn đã biết, bot tự chạy tiếp (tối đa "
     "3 lượt) cho tới link đích."
@@ -49,8 +49,9 @@ HELP = (
 COMMANDS: tuple[tuple[str, str], ...] = (
     ("start", "Bắt đầu"),
     ("help", "Hướng dẫn sử dụng"),
-    ("check", "Kiểm tra link có được hỗ trợ không"),
-    ("supported", "Danh sách nền tảng hỗ trợ"),
+    ("support", "Xem danh sách link được hỗ trợ"),
+    ("check", "Kiểm tra một link có được hỗ trợ không"),
+    ("ping", "Thời gian hoạt động và cấu hình máy"),
     ("status", "Trạng thái bot và hàng đợi"),
     ("id", "Lấy id Telegram của bạn"),
 )
@@ -230,6 +231,24 @@ class Progress:
             log.debug("status edit failed: %s", exc)
 
 
+def _chunk(text: str, size: int = 3800) -> list[str]:
+    """Split a message on line boundaries. Telegram caps a message at 4096."""
+    if len(text) <= size:
+        return [text]
+    chunks: list[str] = []
+    current: list[str] = []
+    length = 0
+    for line in text.split("\n"):
+        if length + len(line) + 1 > size and current:
+            chunks.append("\n".join(current))
+            current, length = [], 0
+        current.append(line)
+        length += len(line) + 1
+    if current:
+        chunks.append("\n".join(current))
+    return chunks
+
+
 def _short_host(url: str) -> str:
     return support.host_of(url) or url[:40]
 
@@ -344,8 +363,11 @@ class App:
                 await self.tg.send_message(chat_id, "Dùng: <code>/check https://link4m.org/go/xxxx</code>")
                 return
             await self.tg.send_message(chat_id, self._check_text(argument))
-        elif command == "/supported":
-            await self.tg.send_message(chat_id, self._supported_text(argument))
+        elif command in ("/support", "/supported"):
+            for chunk in _chunk(self._supported_text(argument)):
+                await self.tg.send_message(chat_id, chunk)
+        elif command == "/ping":
+            await self.tg.send_message(chat_id, self._ping_text())
         elif command == "/status":
             await self.tg.send_message(chat_id, self._status_text())
         else:
@@ -654,17 +676,28 @@ class App:
         )
 
     def _supported_text(self, query: str) -> str:
-        rows = support.search(query, limit=25)
+        rows = support.search(query, limit=200)
         if not rows:
             return f"Không có mục nào khớp <code>{html.escape(query)}</code>.\n{SUPPORTED_URL}"
-        lines = [f"<b>{PLATFORM_COUNT} nền tảng · {DOMAIN_COUNT} domain</b>"]
+        lines = [f"<b>{support.PLATFORM_COUNT} nền tảng · {support.DOMAIN_COUNT} domain</b>"]
         if query:
             lines.append(f"lọc theo: <code>{html.escape(query)}</code>")
-        for platform, domain, family in rows:
-            lines.append(f"· <b>{html.escape(platform)}</b> — <code>{html.escape(domain)}</code>")
-        if len(rows) == 25:
-            lines.append("… thu hẹp bằng từ khoá.")
+        for platform, domains, family in rows:
+            doms = " · ".join(html.escape(d) for d in domains)
+            lines.append(f"· <b>{html.escape(platform)}</b> — <code>{doms}</code>")
+        if not query:
+            lines.append("\nHost ngoài danh sách vẫn gửi được, bot thử luôn.")
+            lines.append(f'<a href="{SUPPORTED_URL}">Danh sách đầy đủ trên web</a>')
         return "\n".join(lines)
+
+    def _ping_text(self) -> str:
+        return system.report(
+            bot_uptime=time.time() - self._started,
+            backend=self.client.cfg.backend if self.client else "?",
+            headless=str(self.client.cfg.headless) if self.client else "?",
+            queue=f"{self.queue.qsize()}/{self.cfg.queue_size}",
+            done=self._jobs_done,
+        )
 
     def _status_text(self) -> str:
         uptime = int(time.time() - self._started)
@@ -710,6 +743,9 @@ async def main() -> int:
     tg = Telegram(cfg.token)
 
     try:
+        # An earlier bot on this token left its own `/` menu behind; clear it
+        # before registering this one, otherwise both sets show up.
+        await tg.delete_commands()
         await tg.set_commands(list(COMMANDS))
         await tg.set_short_description(SHORT_DESCRIPTION)
         await tg.set_description(DESCRIPTION)

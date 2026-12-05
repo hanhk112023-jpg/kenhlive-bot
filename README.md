@@ -92,10 +92,15 @@ Lúc khởi động bot gọi `setMyCommands` + `setMyDescription`, nên menu l�
 | Lệnh | Việc |
 |---|---|
 | `/start`, `/help` | hướng dẫn |
-| `/check <url>` | kiểm tra host có được hỗ trợ, không chạy bypass |
-| `/supported [từ khoá]` | tra danh sách nền tảng |
-| `/status` | hàng đợi, số job, job đang chạy ở bước nào, uptime |
+| `/support [từ khoá]` | danh sách link được hỗ trợ, đầy đủ domain theo từng nền tảng |
+| `/check <url>` | kiểm tra một link, không chạy bypass |
+| `/ping` | thời gian hoạt động của bot và của máy, CPU, RAM, đĩa, Python, backend |
+| `/status` | hàng đợi, số job, job đang chạy ở bước nào |
 | `/id` | id Telegram của bạn |
+
+Lúc khởi động bot gọi `deleteMyCommands` trước rồi mới `setMyCommands`: bot FC Mobile trước đây dùng chung token này và để lại menu `/` riêng, không xoá thì hai bộ lệnh chồng nhau. `/supported` vẫn nhận như bí danh của `/support` để tin nhắn cũ không chết.
+
+Danh sách hỗ trợ dài hơn 4096 ký tự thì được cắt theo dòng và gửi nhiều tin, không tin nào vượt hạn mức của Telegram.
 
 ### Chạy tiếp khi kết quả vẫn là link rút gọn
 
@@ -163,6 +168,8 @@ Workflow dùng `cron: */15` + `concurrency` (một job chạy, một job chờ).
 | `TURNSTILE_TIMEOUT_SECONDS` | `90` | chờ token Turnstile |
 | `QUEUE_SIZE` | `8` | số job xếp hàng |
 | `MAX_CHAIN_HOPS` | `3` | số lần tự chạy tiếp khi kết quả vẫn là link rút gọn |
+
+`/ping` đọc `/proc/cpuinfo`, `/proc/meminfo`, `/proc/uptime` khi có, và lùi về `os`/`platform`/`shutil` khi không có — cùng một báo cáo chạy được trên runner, VPS và laptop.
 
 ## 7. Giới hạn thật
 
