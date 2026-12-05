@@ -77,7 +77,7 @@ async def diagnose_backend(backend: str) -> bool:
         return False
 
     page = client._page
-    page.on("console", lambda m: console.append(f"{m.type}: {m.text}"[:160]))
+    page.on("console", lambda m: console.append(f"{m.type}: {m.text}"[:400]))
     page.on("pageerror", lambda e: errors.append(str(e)[:160]))
 
     ok = False
@@ -92,16 +92,28 @@ async def diagnose_backend(backend: str) -> bool:
             print(f"token   : FAILED {str(exc)[:220]}")
         probe = await page.evaluate("""() => {
           const host = document.getElementById('turnstileWidget');
+          const frames = Array.from(document.querySelectorAll('iframe'));
           return {
             ua: navigator.userAgent.slice(0, 90),
             turnstile: typeof window.turnstile,
-            widget: host ? host.outerHTML.slice(0, 160) : 'missing',
-            frames: Array.from(document.querySelectorAll('iframe')).length,
+            widget: host ? host.outerHTML.slice(0, 300) : 'missing',
+            frames: frames.length,
+            frameSrcs: frames.map((f) => (f.getAttribute('src') || '(none)').slice(0, 110)),
+            frameTitles: frames.map((f) => (f.getAttribute('title') || '(none)').slice(0, 60)),
+            scriptTags: Array.from(document.querySelectorAll('script[src]'))
+              .map((s) => s.getAttribute('src').slice(0, 100)),
+            apiJs: typeof window.turnstile === 'object'
+              ? Object.keys(window.turnstile).join(',')
+              : 'n/a',
           };
         }""")
         print(f"ua      : {probe['ua']}")
         print(f"state   : turnstile={probe['turnstile']} frames={probe['frames']}")
         print(f"widget  : {probe['widget']}")
+        print(f"frameSrc: {probe['frameSrcs']}")
+        print(f"frameTtl: {probe['frameTitles']}")
+        print(f"scripts : {probe['scriptTags'][:8]}")
+        print(f"tsKeys  : {probe['apiJs']}")
         print(f"console : {console[-6:] or 'none'}")
         print(f"errors  : {errors[-4:] or 'none'}")
         print(f"blocked : {client._blocked or 'none'}")
