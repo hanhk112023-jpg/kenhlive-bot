@@ -73,6 +73,33 @@ def _log_response(response: object) -> None:
     del RESPONSES[:-12]
 
 
+async def _frame_texts(page: object) -> list[str]:
+    """Read the text inside every frame.
+
+    The Cloudflare challenge runs in a cross-origin iframe, and the reason it
+    gives up is written inside that frame, not in the top document. Playwright
+    can evaluate in any frame, so the message is reachable even though the
+    page itself cannot read it.
+    """
+    out: list[str] = []
+    try:
+        for frame in page.frames:  # type: ignore[attr-defined]
+            if frame == frame.parent_frame:
+                continue
+            try:
+                text = await frame.evaluate(
+                    "() => (document.body ? document.body.innerText : '').slice(0, 300)"
+                )
+                url = frame.url[:90]
+            except Exception as exc:  # noqa: BLE001
+                text, url = f"<{type(exc).__name__}>", frame.url[:90]
+            if text:
+                out.append(f"{url} :: {' '.join(str(text).split())[:200]}")
+    except Exception as exc:  # noqa: BLE001
+        out.append(f"<frame walk failed: {type(exc).__name__}>")
+    return out
+
+
 async def diagnose_backend(backend: str) -> bool:
     """One backend, full instrumentation. Returns whether a token arrived."""
     print(f"\n{'=' * 70}\nbackend: {backend}")
@@ -133,6 +160,7 @@ async def diagnose_backend(backend: str) -> bool:
         print(f"frameTtl: {probe['frameTitles']}")
         print(f"scripts : {probe['scriptTags'][:8]}")
         print(f"tsKeys  : {probe['apiJs']}")
+        print(f"cfFrame : {await _frame_texts(page)}")
         print(f"console : {console[-4:] or 'none'}")
         print(f"errors  : {errors[-3:] or 'none'}")
         print(f"cfResp  : {RESPONSES[-10:] or 'none'}")

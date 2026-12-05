@@ -210,7 +210,6 @@ class Client:
             await page.route(f"**://{ad}/**", self._block_ad)
         page.context.on("page", self._close_extra_page)
         await page.add_init_script(js.TURNSTILE_MIRROR)
-        await page.add_init_script(js.BLOCK_POPUNDER)
         page.set_default_timeout(30_000)
         page.set_default_navigation_timeout(45_000)
         page.on("requestfailed", self._on_request_failed)
