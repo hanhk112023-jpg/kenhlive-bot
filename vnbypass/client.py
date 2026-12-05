@@ -13,6 +13,7 @@ drives the page and reads results.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import urllib.parse
 from dataclasses import dataclass, field
@@ -122,6 +123,7 @@ class Client:
         # window.turnstile undefined and the widget blank; recording the failure
         # is what turns "no token" into a diagnosable line.
         self._blocked: list[str] = []
+        self._eval_seq = 0
 
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
@@ -223,6 +225,55 @@ class Client:
         await self.close()
 
     # ------------------------------------------------------------------ internals
+    async def _eval_main(self, body: str, arg: Any = None, timeout: float = 60.0) -> Any:
+        """Run `body` as a function in the page's main world and return its value.
+
+        page.evaluate runs in an isolated sandbox behind Xray wrappers, and
+        Firefox refuses to iterate or hand a TypedArray across that boundary
+        ("Accessing TypedArray data over Xrays is slow, and forbidden"). HMAC
+        signing needs both, so the code goes in through a <script> element,
+        which always executes in the main world on every backend. The result
+        comes back as a JSON string on a data attribute.
+        """
+        page = self._page
+        if page is None:
+            raise BypassError("browser page is not open")
+
+        self._eval_seq += 1
+        attr = f"data-vn-{self._eval_seq}"
+        payload = json.dumps(arg).replace("</", "<\\/")
+        script = (
+            "(function(){"
+            f"const done=(v)=>document.documentElement.setAttribute({json.dumps(attr)},"
+            "JSON.stringify(v===undefined?null:v));"
+            "Promise.resolve()"
+            f".then(()=>({body})({payload}))"
+            ".then(done)"
+            ".catch((e)=>done({__error:String((e&&e.message)||e)}));"
+            "})();"
+        )
+        await page.evaluate(
+            "([attr, code]) => {"
+            "  const s = document.createElement('script');"
+            "  s.textContent = code;"
+            "  (document.head || document.documentElement).appendChild(s);"
+            "  s.remove();"
+            "}",
+            [attr, script],
+        )
+
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while loop.time() < deadline:
+            raw = await page.get_attribute("html", attr)
+            if raw:
+                value = json.loads(raw)
+                if isinstance(value, dict) and "__error" in value:
+                    raise BypassError(f"in-page script failed: {value['__error']}")
+                return value
+            await asyncio.sleep(0.05)
+        raise BypassError(f"in-page script did not finish in {timeout:.0f}s")
+
     def _on_request_failed(self, request: Any) -> None:
         try:
             url = request.url
@@ -280,7 +331,7 @@ class Client:
         """Render the widget ourselves instead of trusting the page's loader."""
         assert self._page is not None
         try:
-            verdict = await self._page.evaluate(js.RENDER) or {}
+            verdict = await self._eval_main(js.RENDER) or {}
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "reason": "evaluate-failed", "detail": str(exc)}
         log.info("turnstile render: %s", verdict)
@@ -302,7 +353,7 @@ class Client:
             # The widget's own hidden input is the authoritative copy; the DOM
             # attribute is a mirror that can lag or miss a write entirely.
             try:
-                token = await self._page.evaluate(js.TURNSTILE_INPUT) or ""
+                token = await self._eval_main(js.TURNSTILE_INPUT) or ""
             except Exception:  # noqa: BLE001
                 token = ""
             if not token:
@@ -322,7 +373,7 @@ class Client:
 
         state: dict[str, Any] = {}
         try:
-            state = await self._page.evaluate(js.STATE) or {}
+            state = await self._eval_main(js.STATE) or {}
         except Exception:  # noqa: BLE001
             pass
         if self._blocked:
@@ -337,7 +388,7 @@ class Client:
         """reCAPTCHA v3 token. Optional for the server; empty when unavailable."""
         assert self._page is not None
         try:
-            await self._page.evaluate(js.V3_TOKEN)
+            await self._eval_main(js.V3_TOKEN)
         except Exception as exc:  # noqa: BLE001
             log.info("v3 injection failed: %s", exc)
             return ""
@@ -377,7 +428,7 @@ class Client:
         )
 
         await _emit(on_progress, "submit")
-        submitted = await self._page.evaluate(
+        submitted = await self._eval_main(
             js.SUBMIT,
             {"url": url, "turnstileToken": turnstile, "captchaV3Token": v3},
         )
@@ -424,7 +475,7 @@ class Client:
         while loop.time() < deadline:
             await asyncio.sleep(poll)
             try:
-                response = await self._page.evaluate(js.POLL, {"jobId": job_id, "token": job_token})
+                response = await self._eval_main(js.POLL, {"jobId": job_id, "token": job_token})
             except Exception as exc:  # noqa: BLE001 - page may have navigated or died
                 failures += 1
                 log.warning("poll failed (%d/10): %s", failures, exc)
@@ -465,7 +516,7 @@ class Client:
                         captcha_skipped=skipped,
                     )
                 try:
-                    await self._page.evaluate(
+                    await self._eval_main(
                         js.ANSWER, {"jobId": job_id, "token": job_token, "body": body}
                     )
                     await _emit(on_progress, "answered", skip=body == {"skip": True})
