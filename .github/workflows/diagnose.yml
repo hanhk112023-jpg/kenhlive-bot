@@ -74,6 +74,22 @@ jobs:
       - name: Pin challenge host to IPv4 and block popunder ad hosts
         run: sudo python -m vnbypass.hosts
 
+      - name: Kiểm tra menu lệnh
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+        run: |
+          python - <<'PY'
+          import json, os, urllib.request
+          token = os.environ['TELEGRAM_BOT_TOKEN']
+          url = f'https://api.telegram.org/bot{token}/getMyCommands'
+          d = json.load(urllib.request.urlopen(url, timeout=20))
+          print('ok:', d.get('ok'))
+          for c in d.get('result', []):
+              print(f"  /{c['command']:<10} {c['description']}")
+          u = f'https://api.telegram.org/bot{token}/getMyShortDescription'
+          print('short:', json.load(urllib.request.urlopen(u, timeout=20)).get('result',{}).get('short_description'))
+          PY
+
       - name: Diagnose
         env:
           PROXY_URL: ${{ secrets.PROXY_URL }}
