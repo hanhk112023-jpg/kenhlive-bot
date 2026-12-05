@@ -29,20 +29,6 @@ log = logging.getLogger(__name__)
 
 BASE = "https://vnbypass.com"
 SITE_HOSTS = ("vnbypass.com",)
-# The page loads a popunder script from these hosts. The popunder navigates the
-# top frame away from vnbypass.com, which takes the Turnstile widget with it,
-# so the request is dropped instead. Blocking them at the network is also
-# cheaper than intercepting every request: see _guard for why that matters.
-AD_HOSTS = (
-    "abscloud.org",
-    "bauval.org",
-    "araplhn.org",
-    "robuxvien.org",
-    "nckxsolver.com",
-    "pagead2.googlesyndication.com",
-    "securepubads.g.doubleclick.net",
-    "adservice.google.com",
-)
 # An interactive Turnstile challenge can open its own window. Closing those
 # cancels the in-flight challenge-platform requests, which is what left
 # window.turnstile undefined (state reason "api-loading", turnstileFrames 0).
@@ -189,7 +175,6 @@ class ClientConfig:
     webgl_mode: str = "software"
     prefs_profile: str = "current"
     render_mode: str = "own"
-    block_ads: bool = True
     close_popunders: bool = True
     headless: Any = "virtual"        # "virtual" | True | False
     humanize: Any = True
@@ -235,9 +220,12 @@ class Client:
         # re-issues the request, and the challenge endpoint reported
         # NS_BINDING_ABORTED and never produced a token. With per-host
         # patterns, Turnstile's own requests are never intercepted at all.
-        if self.cfg.block_ads:
-            for ad in AD_HOSTS:
-                await page.route(f"**://{ad}/**", self._block_ad)
+        # No page.route here, on purpose. Measured: registering any route on
+        # the page breaks the challenge -- 9 runs, 3 of each, with the route
+        # zero tokens, without it 9 of 9. Playwright's interception layer
+        # changes how Firefox issues every request, and the Turnstile
+        # challenge stops completing. The popunder's ad hosts are blocked in
+        # /etc/hosts instead, which never touches the network stack.
         if self.cfg.close_popunders:
             page.context.on("page", self._close_extra_page)
         await page.add_init_script(js.TURNSTILE_MIRROR)
@@ -384,33 +372,6 @@ class Client:
                 return value
             await asyncio.sleep(0.05)
         raise BypassError(f"in-page script did not finish in {timeout:.0f}s")
-
-    async def _block_ad(self, route: Any) -> None:
-        """Drop the popunder ad scripts, and nothing else.
-
-        The page runs a popunder: on the first real click it loads a script
-        from an ad host, and that script navigates the top frame to the
-        advertiser. The Turnstile widget lives in the top frame, so the widget
-        disappears and the failure looks like a broken captcha.
-
-        A top-frame navigation guard cannot live at this layer without
-        intercepting every request, and intercepting every request breaks the
-        challenge (see _block_ad's caller). So the popunder is stopped at the
-        source instead, and a page that still leaves vnbypass.com is detected
-        in _turnstile_token and fails fast so the hop can reload.
-        """
-        try:
-            host = (urllib.parse.urlsplit(route.request.url).hostname or "").lower()
-            if not any(host == ad or host.endswith("." + ad) for ad in AD_HOSTS):
-                # The pattern already limits this handler to ad hosts; the check
-                # is a second line of defence so a pattern change can never
-                # start aborting a challenge request.
-                await route.continue_()
-                return
-            log.info("blocked ad request to %s", host)
-            await route.abort()
-        except Exception:  # noqa: BLE001 - a broken guard must not break the page
-            pass
 
     def _close_extra_page(self, other: Any) -> None:
         """Close popunder tabs, but never a challenge window.

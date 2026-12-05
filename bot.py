@@ -75,7 +75,6 @@ class Config:
     webgl_mode: str = "software"
     prefs_profile: str = "current"
     render_mode: str = "own"
-    block_ads: bool = True
     close_popunders: bool = True
     geoip: bool = False
     min_interval: float = 6.0
@@ -109,7 +108,6 @@ class Config:
             webgl_mode=os.environ.get("CAMOUFOX_WEBGL_MODE", "software").strip() or "software",
             prefs_profile=os.environ.get("CAMOUFOX_PREFS", "current").strip() or "current",
             render_mode=os.environ.get("CAMOUFOX_RENDER", "own").strip() or "own",
-            block_ads=os.environ.get("VN_BLOCK_ADS", "1") == "1",
             close_popunders=os.environ.get("VN_CLOSE_POPUNDERS", "1") == "1",
             geoip=os.environ.get("CAMOUFOX_GEOIP", "0") == "1",
             min_interval=float(os.environ.get("MIN_SUBMIT_INTERVAL", "6")),
@@ -779,7 +777,6 @@ async def main() -> int:
         webgl_mode=cfg.webgl_mode,
         prefs_profile=cfg.prefs_profile,
         render_mode=cfg.render_mode,
-        block_ads=cfg.block_ads,
         close_popunders=cfg.close_popunders,
         backend=cfg.backend,
         proxy=proxy_from_url(cfg.proxy) if cfg.proxy else None,

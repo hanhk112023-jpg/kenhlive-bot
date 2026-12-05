@@ -12,19 +12,15 @@ on:
       webgl:
         description: "Chế độ WebGL: off | software | accel"
         required: false
-        default: "software"
+        default: "accel"
       prefs:
         description: "Bộ prefs: current | legacy (bộ của run thành công)"
         required: false
-        default: "current"
+        default: "legacy"
       render:
         description: "Cách render widget: own | safe"
         required: false
         default: "own"
-      blockads:
-        description: "Chặn host quảng cáo: 1 | 0"
-        required: false
-        default: "1"
       closepop:
         description: "Đóng cửa sổ popunder: 1 | 0"
         required: false
@@ -75,7 +71,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python -m camoufox fetch
 
-      - name: Pin IPv4 for IPv6-only challenge host
+      - name: Pin challenge host to IPv4 and block popunder ad hosts
         run: sudo python -m vnbypass.hosts
 
       - name: Diagnose
@@ -84,10 +80,9 @@ jobs:
           CAMOUFOX_HEADLESS: virtual
           DIAGNOSE_BACKENDS: camoufox
           CAMOUFOX_BLOCK_WEBGL: ${{ vars.CAMOUFOX_BLOCK_WEBGL || '0' }}
-          CAMOUFOX_WEBGL_MODE: ${{ inputs.webgl || 'software' }}
-          CAMOUFOX_PREFS: ${{ inputs.prefs || 'current' }}
+          CAMOUFOX_WEBGL_MODE: ${{ inputs.webgl || 'accel' }}
+          CAMOUFOX_PREFS: ${{ inputs.prefs || 'legacy' }}
           CAMOUFOX_RENDER: ${{ inputs.render || 'own' }}
-          VN_BLOCK_ADS: ${{ inputs.blockads || '1' }}
           VN_CLOSE_POPUNDERS: ${{ inputs.closepop || '1' }}
           # The one run that produced a real token (47519864837) ran with a
           # Windows UA, on a Linux runner. Pinning the UA to the host OS was a
