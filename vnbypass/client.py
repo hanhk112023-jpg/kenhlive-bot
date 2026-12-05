@@ -61,7 +61,10 @@ class ClientConfig:
     headless: Any = "virtual"        # "virtual" | True | False
     humanize: Any = True
     locale: str = "vi-VN"
-    os_list: list[str] = field(default_factory=lambda: ["windows", "macos", "linux"])
+    # fpgen's predicate for a multi-value list yields no candidates in the
+    # installed generator (InvalidConstraints: no possible values for "os"),
+    # so the OS is pinned to one value or left to the generator.
+    os_list: str | None = None
     proxy: Optional[dict[str, str]] = None
     geoip: bool = False
     turnstile_timeout: float = 90.0
@@ -82,12 +85,13 @@ class Client:
             "headless": self.cfg.headless,
             "humanize": self.cfg.humanize,
             "locale": self.cfg.locale,
-            "os": self.cfg.os_list,
             # The Turnstile checkbox lives in a cross-origin iframe; without this
             # the click is refused by COOP and the widget can never be satisfied.
             "disable_coop": True,
             "enable_cache": True,
         }
+        if self.cfg.os_list:
+            options["os"] = self.cfg.os_list
         if self.cfg.proxy:
             options["proxy"] = self.cfg.proxy
             if self.cfg.geoip:

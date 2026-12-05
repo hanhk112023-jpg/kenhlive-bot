@@ -68,6 +68,7 @@ class Config:
     allowed: set[int] = field(default_factory=set)
     proxy: str | None = None
     headless: Any = "virtual"
+    os_list: str | None = None
     geoip: bool = False
     min_interval: float = 6.0
     user_cooldown: float = 20.0
@@ -94,6 +95,7 @@ class Config:
             allowed=allowed,
             proxy=os.environ.get("PROXY_URL", "").strip() or None,
             headless=headless,
+            os_list=os.environ.get("CAMOUFOX_OS", "").strip().lower() or None,
             geoip=os.environ.get("CAMOUFOX_GEOIP", "0") == "1",
             min_interval=float(os.environ.get("MIN_SUBMIT_INTERVAL", "6")),
             user_cooldown=float(os.environ.get("USER_COOLDOWN", "20")),
@@ -711,6 +713,7 @@ async def main() -> int:
     cfg = Config.from_env()
     client_config = ClientConfig(
         headless=cfg.headless,
+        os_list=cfg.os_list,
         proxy=proxy_from_url(cfg.proxy) if cfg.proxy else None,
         geoip=cfg.geoip,
         turnstile_timeout=cfg.turnstile_timeout,

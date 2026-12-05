@@ -139,6 +139,7 @@ Workflow dùng `cron: */15` + `concurrency` (một job chạy, một job chờ).
 | `ALLOWED_USERS` | trống | id Telegram được phép, cách nhau `,` |
 | `PROXY_URL` | trống | proxy cho camoufox, `http://user:pass@host:port` |
 | `CAMOUFOX_HEADLESS` | `virtual` | `virtual` (Xvfb) / `true` / `false` |
+| `CAMOUFOX_OS` | trống | ghim fingerprint vào một HĐH: `windows` / `macos` / `linux`. Để trống thì fpgen tự chọn. Không truyền danh sách nhiều HĐH — fpgen bản đang cài ném `InvalidConstraints` |
 | `CAMOUFOX_GEOIP` | `0` | `1` = khớp timezone/locale theo IP proxy (cần `camoufox[geoip]`) |
 | `MIN_SUBMIT_INTERVAL` | `6` | giây tối thiểu giữa hai lần submit, toàn cục |
 | `USER_COOLDOWN` | `20` | giây mỗi người phải chờ giữa hai link |
