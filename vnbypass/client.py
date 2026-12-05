@@ -55,7 +55,9 @@ TURNSTILE_PREFS: dict[str, Any] = {
     "webgl.force-enabled": True,
     "dom.enable_performance_observer": True,
 }
-CHALLENGE_FRAME = 'iframe[src*="challenges.cloudflare.com"]'
+# The challenge iframe has no stable src (it is about:blank on some renders),
+# so it is addressed by position inside the widget instead of by URL.
+CHALLENGE_FRAME = '#turnstileWidget iframe'
 
 
 class BypassError(RuntimeError):
@@ -91,7 +93,7 @@ class ClientConfig:
     # camoufox spoofs a full fingerprint; the plain playwright builds send an
     # honest one. Turnstile scores both, and the spoof is not automatically the
     # better score, so which one is used is a deployment decision.
-    backend: str = "camoufox"        # camoufox | firefox | chromium
+    backend: str = "chromium"        # chromium | firefox | camoufox
     headless: Any = "virtual"        # "virtual" | True | False
     humanize: Any = True
     locale: str = "vi-VN"
@@ -138,7 +140,9 @@ class Client:
     async def _start_playwright(self) -> None:
         self._pw = await async_playwright().start()
         launcher = self._pw.chromium if self.cfg.backend == "chromium" else self._pw.firefox
-        options: dict[str, Any] = {"headless": True}
+        # Headful under Xvfb: a headless page reports visibilityState "hidden"
+        # and has no focus, which Turnstile treats as a bot signal.
+        options: dict[str, Any] = {"headless": self.cfg.headless is True}
         if self.cfg.backend == "chromium":
             options["args"] = ["--no-sandbox", "--disable-dev-shm-usage"]
         if self.cfg.proxy:
@@ -240,14 +244,33 @@ class Client:
         raise BypassError("could not load vnbypass.com")
 
     async def _click_checkbox(self) -> None:
-        """Best effort: click the Turnstile checkbox when it renders interactive."""
-        if self._page is None:
+        """Click the Turnstile checkbox.
+
+        A managed challenge from a datacenter IP is interactive, so nothing
+        happens until the box is ticked. Two paths: a real mouse click at the
+        checkbox position (indistinguishable from a user) and a frame-locator
+        click as fallback when the geometry is not available yet.
+        """
+        page = self._page
+        if page is None:
             return
         try:
-            await self._page.frame_locator(CHALLENGE_FRAME).locator("body").click(
+            widget = await page.query_selector("#turnstileWidget")
+            box = await widget.bounding_box() if widget else None
+            if box and box["width"] > 20 and box["height"] > 20:
+                x = box["x"] + 30
+                y = box["y"] + box["height"] / 2
+                await page.mouse.move(x, y, steps=14)
+                await page.mouse.click(x, y)
+                log.info("clicked turnstile checkbox at (%.0f, %.0f)", x, y)
+                return
+        except Exception as exc:  # noqa: BLE001 - geometry is best effort
+            log.debug("mouse click failed: %s", exc)
+        try:
+            await page.frame_locator(CHALLENGE_FRAME).locator("body").click(
                 position={"x": 30, "y": 30}, timeout=4000
             )
-            log.info("clicked turnstile checkbox")
+            log.info("clicked turnstile checkbox via frame locator")
         except Exception:  # noqa: BLE001 - widget may already be past this stage
             pass
 
@@ -284,7 +307,9 @@ class Client:
             if waited // 5 > tick:
                 tick = int(waited // 5)
                 await _emit(on_progress, "turnstile", waited=int(waited))
-            if waited > 20 * (clicked + 1) and clicked < 2:
+            # The widget sits still until the box is ticked; retry a few times
+            # because the iframe is injected a moment after render().
+            if waited > 6 * (clicked + 1) and clicked < 5:
                 clicked += 1
                 await self._click_checkbox()
             await asyncio.sleep(1.0)

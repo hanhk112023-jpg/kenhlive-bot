@@ -231,6 +231,9 @@ STATE = """
     ready: typeof window.turnstile !== 'undefined',
     script: Boolean(document.getElementById('cfTurnstileScript')),
     fallback: fallbackText.slice(0, 160),
+    visible: document.visibilityState,
+    focused: document.hasFocus(),
+    iframes: Array.from(document.querySelectorAll('iframe')).map((f) => (f.getAttribute('src') || '').slice(0, 80)),
   };
 }
 """

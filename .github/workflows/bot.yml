@@ -60,7 +60,10 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           ALLOWED_USERS: ${{ vars.ALLOWED_USERS }}
           PROXY_URL: ${{ secrets.PROXY_URL }}
-          CAMOUFOX_HEADLESS: virtual
+          BROWSER_BACKEND: chromium
+          CAMOUFOX_HEADLESS: "false"
           MAX_RUNTIME_MINUTES: "340"
           LOG_LEVEL: INFO
-        run: python bot.py
+        # Headful under Xvfb: a headless page reports visibilityState "hidden",
+        # which Turnstile treats as a bot signal.
+        run: xvfb-run -a python bot.py

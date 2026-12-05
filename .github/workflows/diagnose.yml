@@ -53,6 +53,6 @@ jobs:
         env:
           PROXY_URL: ${{ secrets.PROXY_URL }}
           CAMOUFOX_HEADLESS: virtual
-          DIAGNOSE_BACKENDS: camoufox,firefox,chromium
+          DIAGNOSE_BACKENDS: chromium,camoufox
           LOG_LEVEL: INFO
-        run: python tools/probe.py --diagnose
+        run: xvfb-run -a python tools/probe.py --diagnose
