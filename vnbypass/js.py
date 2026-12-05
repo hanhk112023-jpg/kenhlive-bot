@@ -34,6 +34,82 @@ TURNSTILE_MIRROR = """
 })();
 """
 
+# Stop the popunder before it loads.
+#
+# The page arms a popunder on the first real click and loads a script from an
+# ad host, which then navigates the top frame away from vnbypass.com. The
+# Turnstile widget lives in that top frame, so the widget is destroyed and the
+# failure reads as a broken captcha. Clicking the checkbox with a real mouse
+# is exactly such a click, so the bot triggers the very thing it must avoid.
+#
+# Blocking the ad script at the network layer is not enough on its own: the
+# script tag is appended and the request is issued before the abort lands, and
+# the navigation it causes can still fire. Removing the script element right
+# after it is added stops it from ever executing.
+BLOCK_POPUNDER = """
+(() => {
+  const AD_HOSTS = ['abscloud.org', 'bauval.org', 'araplhn.org', 'robuxvien.org', 'nckxsolver.com'];
+  const isAd = (url) => {
+    try {
+      const host = new URL(String(url || ''), location.href).hostname.toLowerCase();
+      return AD_HOSTS.some((ad) => host === ad || host.endsWith('.' + ad));
+    } catch (e) {
+      return false;
+    }
+  };
+  const isAdNode = (node) => {
+    try {
+      if (!node || node.tagName !== 'SCRIPT') return false;
+      const url = node.getAttribute && node.getAttribute('src');
+      return !!url && isAd(url);
+    } catch (e) {
+      return false;
+    }
+  };
+  try {
+    // Patch the insertion points so an ad script is refused synchronously,
+    // before the browser can fetch or run it. A MutationObserver would be too
+    // late: the callback runs in a microtask, and the script tag may already
+    // be loading by then.
+    const nativeAppend = Node.prototype.appendChild;
+    const nativeInsert = Node.prototype.insertBefore;
+    Node.prototype.appendChild = function (node) {
+      if (isAdNode(node)) return node;
+      return nativeAppend.call(this, node);
+    };
+    Node.prototype.insertBefore = function (node, ref) {
+      if (isAdNode(node)) return node;
+      return nativeInsert.call(this, node, ref);
+    };
+    const nativeAppendTo = Element.prototype.append;
+    Element.prototype.append = function (...nodes) {
+      if (nodes.some(isAdNode)) return;
+      return nativeAppendTo.apply(this, nodes);
+    };
+    // Belt and braces for anything already in the DOM.
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (isAdNode(node)) {
+            try { node.remove(); } catch (e) { /* ignore */ }
+          }
+        }
+      }
+    });
+    const start = () => {
+      observer.observe(document.documentElement, { childList: true, subtree: true });
+      for (const node of document.querySelectorAll('script[src]')) {
+        if (isAdNode(node)) {
+          try { node.remove(); } catch (e) { /* ignore */ }
+        }
+      }
+    };
+    if (document.documentElement) start();
+    else document.addEventListener('DOMContentLoaded', start, { once: true });
+  } catch (e) { /* ignore */ }
+})();
+"""
+
 # Load Turnstile ourselves and render the widget into #turnstileWidget.
 #
 # Strictly non-destructive: the page renders its own widget on load and that is

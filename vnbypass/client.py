@@ -16,7 +16,6 @@ import asyncio
 import json
 import logging
 import urllib.parse
-import urllib.parse
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional
 
@@ -30,6 +29,28 @@ log = logging.getLogger(__name__)
 
 BASE = "https://vnbypass.com"
 SITE_HOSTS = ("vnbypass.com",)
+# The page loads a popunder script from these hosts. The popunder navigates the
+# top frame away from vnbypass.com, which takes the Turnstile widget with it,
+# so the request is dropped instead. Blocking them at the network is also
+# cheaper than intercepting every request: see _guard for why that matters.
+AD_HOSTS = (
+    "abscloud.org",
+    "bauval.org",
+    "araplhn.org",
+    "robuxvien.org",
+    "nckxsolver.com",
+    "pagead2.googlesyndication.com",
+    "securepubads.g.doubleclick.net",
+    "adservice.google.com",
+)
+# An interactive Turnstile challenge can open its own window. Closing those
+# cancels the in-flight challenge-platform requests, which is what left
+# window.turnstile undefined (state reason "api-loading", turnstileFrames 0).
+CHALLENGE_HOSTS = ("challenges.cloudflare.com",)
+# Google hosts are shared with popunder ads, so the host alone is not enough to
+# call a window a challenge: it has to be a reCAPTCHA path.
+CHALLENGE_PATHS = ("/recaptcha",)
+MAX_BLANK_WINDOWS = 3
 
 # Prefs Turnstile cannot work without. Every entry here exists because the
 # challenge fails, silently, when it is left at its Firefox default.
@@ -135,6 +156,8 @@ class Client:
         # window.turnstile undefined and the widget blank; recording the failure
         # is what turns "no token" into a diagnosable line.
         self._blocked: list[str] = []
+        self._kept: list[str] = []
+        self._blank_windows: list[Any] = []
         self._eval_seq = 0
 
     # ---------------------------------------------------------------- lifecycle
@@ -145,9 +168,17 @@ class Client:
             await self._start_playwright()
 
         page = await self._browser.new_page()
-        await page.route("**/*", self._guard)
+        # Only the ad hosts are routed, and each one gets its own pattern.
+        # A catch-all route was tried first and it broke the challenge:
+        # Playwright intercepts, Firefox cancels the original channel and
+        # re-issues the request, and the challenge endpoint reported
+        # NS_BINDING_ABORTED and never produced a token. With per-host
+        # patterns, Turnstile's own requests are never intercepted at all.
+        for ad in AD_HOSTS:
+            await page.route(f"**://{ad}/**", self._block_ad)
         page.context.on("page", self._close_extra_page)
         await page.add_init_script(js.TURNSTILE_MIRROR)
+        await page.add_init_script(js.BLOCK_POPUNDER)
         page.set_default_timeout(30_000)
         page.set_default_navigation_timeout(45_000)
         page.on("requestfailed", self._on_request_failed)
@@ -289,38 +320,76 @@ class Client:
             await asyncio.sleep(0.05)
         raise BypassError(f"in-page script did not finish in {timeout:.0f}s")
 
-    async def _guard(self, route: Any) -> None:
-        """Keep the main frame on vnbypass.com.
+    async def _block_ad(self, route: Any) -> None:
+        """Drop the popunder ad scripts, and nothing else.
 
-        The page runs popunder ad scripts. When a popunder is blocked they
-        sometimes navigate the top frame to the advertiser instead, which takes
-        the Turnstile widget with them: the widget host disappears, the token
-        never arrives, and the failure looks like a captcha problem. Only
-        top-level navigations are refused; Turnstile's own iframes are
-        sub-frames and pass through.
+        The page runs a popunder: on the first real click it loads a script
+        from an ad host, and that script navigates the top frame to the
+        advertiser. The Turnstile widget lives in the top frame, so the widget
+        disappears and the failure looks like a broken captcha.
+
+        A top-frame navigation guard cannot live at this layer without
+        intercepting every request, and intercepting every request breaks the
+        challenge (see _block_ad's caller). So the popunder is stopped at the
+        source instead, and a page that still leaves vnbypass.com is detected
+        in _turnstile_token and fails fast so the hop can reload.
         """
-        request = route.request
         try:
-            if request.is_navigation_request() and request.frame == self._page.main_frame:
-                host = (urllib.parse.urlsplit(request.url).hostname or "").lower()
-                if host and not host.endswith(SITE_HOSTS):
-                    log.warning("blocked main-frame navigation to %s", request.url[:90])
-                    await route.abort()
-                    return
+            host = (urllib.parse.urlsplit(route.request.url).hostname or "").lower()
+            if not any(host == ad or host.endswith("." + ad) for ad in AD_HOSTS):
+                # The pattern already limits this handler to ad hosts; the check
+                # is a second line of defence so a pattern change can never
+                # start aborting a challenge request.
+                await route.continue_()
+                return
+            log.info("blocked ad request to %s", host)
+            await route.abort()
         except Exception:  # noqa: BLE001 - a broken guard must not break the page
-            pass
-        try:
-            await route.continue_()
-        except Exception:  # noqa: BLE001
             pass
 
     def _close_extra_page(self, other: Any) -> None:
-        """Popunders open tabs; they cost memory and do nothing for the job."""
+        """Close popunder tabs, but never a challenge window.
+
+        Popunders open tabs that cost memory and do nothing for the job, so
+        they are closed. A Turnstile interactive challenge can also open its
+        own window, and killing that cancels the challenge-platform requests:
+        the log showed four NS_BINDING_ABORTED on challenges.cloudflare.com
+        with window.turnstile never initialising. So the decision waits for the
+        window to settle, then keeps anything on a challenge host.
+        """
+        async def decide() -> None:
+            try:
+                await asyncio.sleep(2.5)
+                if other is self._page or other.is_closed():
+                    return
+                parts = urllib.parse.urlsplit(other.url or "")
+                host = (parts.hostname or "").lower()
+                if self._is_challenge_window(host, parts.path):
+                    log.info("kept challenge window on %s", host)
+                    self._kept.append(host)
+                    return
+                if not host:
+                    # A challenge popup can sit on about:blank before it
+                    # navigates; keep a few, but do not let popunders pile up.
+                    if len(self._blank_windows) < MAX_BLANK_WINDOWS:
+                        self._blank_windows.append(other)
+                        log.info("kept blank window (%d/%d)", len(self._blank_windows), MAX_BLANK_WINDOWS)
+                        return
+                await other.close()
+                log.info("closed popunder window on %s", host or "about:blank")
+            except Exception:  # noqa: BLE001 - cleanup must never raise
+                pass
+
         try:
-            if other is not self._page:
-                asyncio.get_running_loop().create_task(other.close())
+            asyncio.get_running_loop().create_task(decide())
         except Exception:  # noqa: BLE001
             pass
+
+    @staticmethod
+    def _is_challenge_window(host: str, path: str) -> bool:
+        if host.endswith(CHALLENGE_HOSTS):
+            return True
+        return bool(host) and path.startswith(CHALLENGE_PATHS)
 
     def _on_request_failed(self, request: Any) -> None:
         try:
@@ -431,6 +500,8 @@ class Client:
             pass
         if self._blocked:
             state["blocked"] = list(self._blocked)
+        if self._kept:
+            state["keptWindows"] = list(self._kept)
         if verdict:
             state["render"] = verdict
         raise BypassError(
