@@ -33,7 +33,10 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq xvfb
-          sudo env "PATH=$PATH" python -m playwright install --with-deps firefox chromium
+          # -deps needs root; the browser download must NOT run as root or the
+          # binaries land in /root/.cache and the job cannot find them.
+          sudo env "PATH=$PATH" python -m playwright install-deps firefox chromium
+          python -m playwright install firefox chromium
 
       - name: Fetch camoufox build
         run: python -m camoufox fetch

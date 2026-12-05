@@ -27,6 +27,34 @@ from . import js
 log = logging.getLogger(__name__)
 
 BASE = "https://vnbypass.com"
+
+# Prefs Turnstile cannot work without. Every entry here exists because the
+# challenge fails, silently, when it is left at its Firefox default.
+TURNSTILE_PREFS: dict[str, Any] = {
+    "privacy.trackingprotection.enabled": False,
+    "privacy.trackingprotection.pbmode.enabled": False,
+    "privacy.trackingprotection.socialtracking.enabled": False,
+    "privacy.trackingprotection.cryptomining.enabled": False,
+    "privacy.trackingprotection.fingerprinting.enabled": False,
+    "privacy.trackingprotection.emailtracking.enabled": False,
+    "privacy.annotate_channels.strict_list.enabled": False,
+    "browser.contentblocking.category": "standard",
+    # Partitioned storage is what puts the Turnstile iframe in its own
+    # userContext (the "^userContextId=N" in the blocked-request log).
+    "privacy.partition.network_state": False,
+    "privacy.partition.serviceWorkers": False,
+    "privacy.partition.always_partition_third_party_non_cookie_storage": False,
+    "network.cookie.cookieBehavior": 0,
+    "network.cookie.sameSite.noneRequiresSecure": False,
+    "dom.storage_access.enabled": False,
+    "privacy.userContext.enabled": False,
+    # The challenge reads canvas and WebGL; camoufox loses the WebGL context
+    # under its default settings, which reads as a broken browser.
+    "privacy.resistFingerprinting": False,
+    "webgl.disabled": False,
+    "webgl.force-enabled": True,
+    "dom.enable_performance_observer": True,
+}
 CHALLENGE_FRAME = 'iframe[src*="challenges.cloudflare.com"]'
 
 
@@ -130,6 +158,16 @@ class Client:
             # filter lists break Turnstile outright: api.js never loads, so
             # window.turnstile stays undefined and no token is ever issued.
             "exclude_addons": [DefaultAddons.UBO],
+            # Firefox's own protections are the second blocker, and the subtler
+            # one. Enhanced Tracking Protection blocks the Turnstile iframe from
+            # reading canvas ("Blocked ... third party from extracting canvas
+            # data"), and network state partitioning puts that iframe in its own
+            # userContext, so the challenge aborts, the iframe is torn down and
+            # the widget retries forever without issuing a token. Turnstile needs
+            # unpartitioned third-party storage and canvas access to work at all.
+            "firefox_user_prefs": TURNSTILE_PREFS,
+            # disable_coop is deliberate; silence camoufox's leak warning for it.
+            "i_know_what_im_doing": True,
         }
         if self.cfg.os_list:
             options["os"] = self.cfg.os_list
