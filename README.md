@@ -1,6 +1,36 @@
-# vnbypass bot
+# vnbypass
 
-Bot Telegram chạy trên GitHub Actions, gọi API của vnbypass.com bằng camoufox. Nó kiểm tra link có nằm trong danh sách hỗ trợ trước khi tiêu một lượt giải Turnstile, tự chạy tiếp khi kết quả vẫn là link rút gọn, và hiện trạng thái từng bước ngay trong chat.
+Hai công cụ, cùng một API đã reverse từ HAR:
+
+- **userscript** (`userscript/vnbypass.user.js`) — chạy trong trình duyệt của bạn trên vnbypass.com. Captcha bạn tự bấm, script ký và gọi API, tự chạy tiếp khi kết quả vẫn là link rút gọn. Đây là đường chạy được.
+- **bot Telegram** (`bot.py`) — cùng logic nhưng tự động trong camoufox. Turnstile trên IP datacenter của runner quá bấp bênh; workflow đang tắt.
+
+## 0. Userscript — cài và dùng
+
+Cần: Firefox + [Violentmonkey](https://addons.mozilla.org/firefox/addon/violentmonkey/) hoặc [Tampermonkey](https://addons.mozilla.org/firefox/addon/tampermonkey/); Chrome/Edge + Tampermonkey. Không cần Node, không cần build.
+
+1. Mở link cài:
+   `https://raw.githubusercontent.com/hanhk112023-jpg/kenhlive-bot/main/userscript/vnbypass.user.js`
+   Trình quản lý userscript bật trang cài, bấm **Install**.
+2. Mở `https://vnbypass.com/` và tải lại trang (Ctrl+R). Nút đỏ **Vượt** xuất hiện ở góc dưới phải, và mục **Vượt** nằm trong thanh menu trên cùng.
+3. Bấm **Vượt** để mở bảng, dán link bị khoá (dạng đầy đủ hoặc `link4m.org/go/...`), bấm **Vượt**.
+4. Bấm vào ô **Cloudflare Turnstile** trên trang (script chờ đúng token đó). Bảng hiện `Chờ bạn bấm ô Cloudflare… Ns`.
+5. Khi server trả captcha, ảnh hiện ngay trong bảng. Nhập đáp án, bấm **Xác nhận**. Các loại được hỗ trợ: `text_image` (nhập chữ), lưới `grid3x3` / `relational` / `oddoneout` / `iconrush` / `spatial` (bấm ô), `order` (bấm theo thứ tự), `countshapes` / `pointclick` (bấm lên ảnh), `audio`, và reCAPTCHA iframe. Loại khác thì bấm **Bỏ qua** để server phát cái mới.
+6. Kết quả hiện trong bảng kèm đường đi `link4m.org → linkvertise.com → mediafire.com` và nút **Copy**. Nếu kết quả vẫn là link rút gọn đã biết, script tự chạy bước tiếp — chỉ cần bấm lại ô Cloudflare khi nó yêu cầu.
+
+Lịch sử 12 link gần nhất nằm trong bảng; bấm vào một dòng để nạp lại link đó. **Ctrl+Enter** trong ô nhập để chạy.
+
+Userscript không gửi gì ra ngoài: mọi request đều tới `/api/web/*` cùng origin, token Turnstile đọc từ widget của chính trang.
+
+## Bot Telegram (tuỳ chọn, đang tắt)
+
+Bot chạy trên GitHub Actions, gọi API bằng camoufox, tự kiểm tra host và chạy tiếp chuỗi, hiện trạng thái từng bước trong chat. Nó dùng chung phần reverse API với userscript nhưng tự giải Turnstile — và đó là chỗ nó thua: IP datacenter của runner bị chấm điểm thấp, có lúc ra token có lúc không. Workflow `vnbypass-bot` đang bị disable; bật lại bằng **Actions → vnbypass-bot → Enable workflow**, hoặc:
+
+```
+gh workflow enable vnbypass-bot
+```
+
+Bốn chặn ngõ đã gỡ để bot chạy được lần nào hay lần ấy nằm ở mục 2.
 
 ## 1. API vnbypass — bản đồ đầy đủ
 
@@ -186,7 +216,9 @@ Chạy được trên máy này:
 - Thuật toán ký: JS trong `vnbypass/js.py` chạy dưới Node với `fetch` giả lập, tạo ra đúng `X-Web-Sig` và đúng body của request đã bắt trong HAR.
 - Endpoint: `/api/web/challenge` trả 200 với UA trình duyệt và 403 với UA `python-requests`; chữ ký sai → `Invalid or expired request session`; challenge dùng lại → hết hạn; URL sai → 400; sai Turnstile → `Browser verification failed`; quá tần suất → 429.
 - Toàn bộ tầng Python: kiểm tra hỗ trợ, chuẩn hoá link, format tin nhắn, hàng đợi, cooldown, định tuyến lệnh, future captcha, multipart Telegram, payload `setMyCommands`, và vòng đời job (success / captcha→answer / skip ceiling / 429 / 400 / mất trang khi poll / nạp lại trang mỗi job) — chạy với trang giả.
-- Turnstile: uBlock Origin đi kèm camoufox bị loại khỏi launch options; widget được bot tự render (không phụ thuộc loader của trang); lỗi render trả về ngay thay vì chờ 90s; hook `requestfailed` ghi lại request bị chặn.
+- Turnstile: uBlock Origin đi kèm camoufox bị loại khỏi launch options; widget của trang không bị xoá rồi render lại (làm vậy Cloudflare trả `600010`); hook `requestfailed` ghi lại request bị chặn.
+- Userscript, chạy thật trong jsdom với HTML trang đã lưu và `fetch` giả lập: 21 case cho luồng một hop (nút nổi, mục menu, mở bảng, chuẩn hoá link, chữ ký khớp `X-Web-Sig` tính độc lập, captcha `text_image` hiện ảnh, nút Xác nhận bật/ tắt đúng, nộp đáp án, kết quả + đường đi + lịch sử) và 13 case cho lưới + chuỗi 2 hop (9 ô, đáp án `{"answer":[0,2]}` đúng thứ tự 0-based, hop 2 dùng token mới và URL linkvertise, đường đi 3 host, "2 bước").
+- Userscript, phần ký: `b64url` + HMAC-SHA256 tách từ chính file `.user.js` rồi chạy với fixture HAR — ra đúng envelope và đúng chữ ký `cba08b05…86bb`.
 - Chuỗi bypass và trạng thái trực tiếp: 1 hop, 2 hop, chạm trần `MAX_CHAIN_HOPS`, chống vòng lặp, dừng khi lỗi, retry sau 429, restart trình duyệt khi lỗi transport, một tin nhắn trạng thái duy nhất, câu chữ từng stage, `/status` hiện job đang chạy — 27 case, tất cả pass.
 
 Chạy thật trên GitHub Actions (run 47519864837, workflow `Diagnose` với input `url`):
