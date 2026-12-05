@@ -93,7 +93,9 @@ class ClientConfig:
     # camoufox spoofs a full fingerprint; the plain playwright builds send an
     # honest one. Turnstile scores both, and the spoof is not automatically the
     # better score, so which one is used is a deployment decision.
-    backend: str = "chromium"        # chromium | firefox | camoufox
+    # Measured on a GitHub runner: camoufox reaches a token, chromium is refused
+    # with Turnstile error 600010, firefox never finishes the challenge.
+    backend: str = "camoufox"        # camoufox | chromium | firefox
     headless: Any = "virtual"        # "virtual" | True | False
     humanize: Any = True
     locale: str = "vi-VN"
@@ -284,7 +286,11 @@ class Client:
         log.info("turnstile render: %s", verdict)
         return verdict
 
-    async def _turnstile_token(self, on_progress: ProgressHandler | None = None) -> str:
+    async def _turnstile_token(
+        self,
+        on_progress: ProgressHandler | None = None,
+        verdict: dict[str, Any] | None = None,
+    ) -> str:
         """Wait for the widget to hand the page a token."""
         assert self._page is not None
         loop = asyncio.get_running_loop()
@@ -293,16 +299,16 @@ class Client:
         clicked = 0
         tick = 0
         while loop.time() < deadline:
-            token = await self._page.get_attribute("html", "data-ts-token") or ""
+            # The widget's own hidden input is the authoritative copy; the DOM
+            # attribute is a mirror that can lag or miss a write entirely.
+            try:
+                token = await self._page.evaluate(js.TURNSTILE_INPUT) or ""
+            except Exception:  # noqa: BLE001
+                token = ""
+            if not token:
+                token = await self._page.get_attribute("html", "data-ts-token") or ""
             if token:
                 return token
-            if not token:
-                try:
-                    token = await self._page.evaluate(js.TURNSTILE_INPUT) or ""
-                except Exception:  # noqa: BLE001
-                    token = ""
-                if token:
-                    return token
             waited = loop.time() - started
             if waited // 5 > tick:
                 tick = int(waited // 5)
@@ -321,6 +327,8 @@ class Client:
             pass
         if self._blocked:
             state["blocked"] = list(self._blocked)
+        if verdict:
+            state["render"] = verdict
         raise BypassError(
             f"turnstile produced no token in {self.cfg.turnstile_timeout:.0f}s: {state}"
         )
@@ -355,12 +363,12 @@ class Client:
         await self._load()
 
         await _emit(on_progress, "turnstile")
+        # Our own render is a fast path, not the only path: the page loads its own
+        # Turnstile copy and renders into the same host, and that is the one that
+        # succeeds under camoufox (window.turnstile is briefly undefined while
+        # api.js is still in flight). So a failed render is reported, not fatal.
         verdict = await self._render_turnstile()
-        if not verdict.get("ok"):
-            # api-missing means api.js never executed; waiting 90s for a widget
-            # that cannot exist only hides the reason.
-            raise BypassError(f"turnstile widget could not be rendered: {verdict}")
-        turnstile = await self._turnstile_token(on_progress)
+        turnstile = await self._turnstile_token(on_progress, verdict)
         await _emit(on_progress, "v3")
         v3 = await self._v3_token()
         log.info(

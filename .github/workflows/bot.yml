@@ -60,8 +60,8 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           ALLOWED_USERS: ${{ vars.ALLOWED_USERS }}
           PROXY_URL: ${{ secrets.PROXY_URL }}
-          BROWSER_BACKEND: chromium
-          CAMOUFOX_HEADLESS: "false"
+          BROWSER_BACKEND: camoufox
+          CAMOUFOX_HEADLESS: virtual
           MAX_RUNTIME_MINUTES: "340"
           LOG_LEVEL: INFO
         # Headful under Xvfb: a headless page reports visibilityState "hidden",

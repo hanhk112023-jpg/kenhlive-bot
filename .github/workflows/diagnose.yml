@@ -4,6 +4,11 @@ name: Diagnose
 # spending a bypass submit, and prints which requests the browser refused.
 on:
   workflow_dispatch:
+    inputs:
+      url:
+        description: "Bypass thật một link sau khi chẩn đoán (bỏ trống để chỉ chẩn đoán)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -53,6 +58,14 @@ jobs:
         env:
           PROXY_URL: ${{ secrets.PROXY_URL }}
           CAMOUFOX_HEADLESS: virtual
-          DIAGNOSE_BACKENDS: chromium,camoufox
+          DIAGNOSE_BACKENDS: camoufox
           LOG_LEVEL: INFO
         run: xvfb-run -a python tools/probe.py --diagnose
+
+      - name: Bypass thật
+        if: inputs.url != ''
+        env:
+          PROXY_URL: ${{ secrets.PROXY_URL }}
+          CAMOUFOX_HEADLESS: virtual
+          LOG_LEVEL: INFO
+        run: xvfb-run -a python tools/probe.py "${{ inputs.url }}"
