@@ -472,38 +472,58 @@ class App:
 
         await progress.finish(self._format_chain(job, chain, error))
 
+    # Turnstile on a datacenter IP is a coin toss, and a rejected token comes
+    # back as a plain error rather than an exception. Both are worth another
+    # page, so the hop gets three tries before the user sees a failure.
+    MAX_HOP_ATTEMPTS = 3
+    RETRYABLE = ("Browser verification failed", "turnstile", "Invalid or expired request session")
+
     async def _run_hop(self, job: Job, url: str, progress: Progress) -> Result | None:
-        """One bypass attempt, with a single retry after a rate-limit backoff.
+        """One bypass attempt, retried on the failures that a fresh page fixes.
 
         A transport failure comes back as an error Result rather than None so
         the reason reaches the user instead of dying in the progress message.
         """
-        for attempt in range(2):
+        last: Result | None = None
+        for attempt in range(self.MAX_HOP_ATTEMPTS):
             await self._throttle()
             try:
-                return await self.client.bypass(
+                result = await self.client.bypass(
                     url,
                     on_captcha=lambda captcha: self._ask_captcha(job.chat_id, job.user_id, captcha),
                     on_progress=progress.update,
                 )
             except RateLimited as exc:
-                if attempt == 0:
-                    log.info("rate limited, sleeping %ss", exc.wait_seconds)
-                    await progress.note(f"server giới hạn tần suất, nghỉ {exc.wait_seconds}s")
-                    await asyncio.sleep(exc.wait_seconds)
-                    await progress.update("retry", {})
-                    continue
-                log.warning("rate limited twice")
-                return Result(status="error", message="server giới hạn tần suất, thử lại sau")
+                log.info("rate limited, sleeping %ss", exc.wait_seconds)
+                await progress.note(f"server giới hạn tần suất, nghỉ {exc.wait_seconds}s")
+                await asyncio.sleep(exc.wait_seconds)
+                last = Result(status="error", message="server giới hạn tần suất, thử lại sau")
+                await progress.update("retry", {})
+                continue
             except BypassError as exc:
-                log.warning("bypass error: %s", exc)
+                log.warning("attempt %d failed: %s", attempt + 1, exc)
                 await progress.note(str(exc)[:120])
-                try:
-                    await self.client.restart()
-                except Exception:  # noqa: BLE001
-                    log.exception("browser restart failed")
-                return Result(status="error", message=str(exc))
-        return None
+                last = Result(status="error", message=str(exc))
+                if attempt + 1 < self.MAX_HOP_ATTEMPTS:
+                    try:
+                        await self.client.restart()
+                    except Exception:  # noqa: BLE001
+                        log.exception("browser restart failed")
+                    await progress.update("retry", {})
+                continue
+
+            if result.status == "success":
+                return result
+            last = result
+            if not any(marker in (result.message or "") for marker in self.RETRYABLE):
+                return result
+            log.info("attempt %d rejected (%s), retrying", attempt + 1, (result.message or "")[:60])
+            await progress.update("retry", {})
+            try:
+                await self.client.restart()
+            except Exception:  # noqa: BLE001
+                log.exception("browser restart failed")
+        return last
 
     def _next_hop(self, result: Result, visited: set[str]) -> str | None:
         """Follow a result that is itself a supported shortener.

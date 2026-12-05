@@ -63,6 +63,7 @@ jobs:
           BROWSER_BACKEND: camoufox
           CAMOUFOX_HEADLESS: virtual
           MAX_RUNTIME_MINUTES: "340"
+          TURNSTILE_TIMEOUT_SECONDS: "120"
           LOG_LEVEL: INFO
         # Headful under Xvfb: a headless page reports visibilityState "hidden",
         # which Turnstile treats as a bot signal.
