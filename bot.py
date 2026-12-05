@@ -217,7 +217,7 @@ class Progress:
         lines = [
             f"⚡ <b>BYPASS</b> {_pace(elapsed)} {elapsed}s",
             f"├ Site: <code>{html.escape(site)}</code>",
-            f"├ Bước: <code>{self.hop}/{self.max_hops}</code> ({percent}%)",
+            f"├ Tiến trình: <code>{_stage_bar(self.hop, self.max_hops)}</code> {percent}% · {self.hop}/{self.max_hops}",
             f"└ Trạng thái: {icon} {html.escape(label)}{detail}",
         ]
         if len(self.chain) > 1:
@@ -272,6 +272,12 @@ def _short_host(url: str) -> str:
 def _pace(elapsed: int) -> str:
     """A small moving marker so a live status message does not look frozen."""
     return ("·", "∙", "•", "●")[elapsed % 4]
+
+
+def _stage_bar(hop: int, maximum: int, width: int = 10) -> str:
+    """A compact progress bar: the first hop already reads as work in progress."""
+    done = max(1, min(width, round(hop / maximum * width)))
+    return "█" * done + "░" * (width - done)
 
 
 def _support_buttons(url: str = SUPPORTED_URL) -> dict:
