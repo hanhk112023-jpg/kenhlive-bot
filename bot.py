@@ -275,6 +275,11 @@ def _pace(elapsed: int) -> str:
     return ("·", "∙", "•", "●")[elapsed % 4]
 
 
+def _support_buttons(url: str = SUPPORTED_URL) -> dict:
+    """A single button for the supported-sites page on an error result."""
+    return {"inline_keyboard": [[{"text": "📖 Danh sách hỗ trợ", "url": url}]]}
+
+
 def _link_buttons(url: str) -> dict:
     """Inline actions for a finished link: open it, or copy it on mobile."""
     safe = html.escape(url, quote=True)
@@ -508,7 +513,12 @@ class App:
         final_url = ""
         if chain and chain[-1][1].status == "success" and chain[-1][1].result:
             final_url = chain[-1][1].result
-        markup = _link_buttons(final_url) if final_url.startswith(("http://", "https://")) else None
+        if final_url.startswith(("http://", "https://")):
+            markup = _link_buttons(final_url)
+        elif chain and chain[-1][1].supported_url:
+            markup = _support_buttons(chain[-1][1].supported_url)
+        else:
+            markup = None
         await progress.finish(self._format_chain(job, chain, error), markup)
 
     # Turnstile on a datacenter IP is a coin toss, and a rejected token comes
@@ -699,8 +709,6 @@ class App:
         message = last.message or "link này chưa được hỗ trợ."
         text = self._failure_text(message, last.supported_url)
         text += f"\n<code>{route}</code>"
-        if last.supported_url:
-            text += f'\n\n<a href="{html.escape(last.supported_url)}">Danh sách hỗ trợ</a>'
         return text
 
     def _format_result(self, job: Job, result: Result) -> str:
@@ -717,13 +725,11 @@ class App:
             )
 
         text = self._failure_text(result.message or "link này chưa được hỗ trợ.", result.supported_url)
-        text += f"\n\n<i>{html.escape(job.url)}</i>"
+        text += f"\n\n<i>Link: {html.escape(job.url)}</i>"
         return text
 
     def _failure_text(self, message: str, supported_url: str = "") -> str:
         text = f"❌ <b>Không bypass được</b>\n{html.escape(message)}"
-        if supported_url:
-            text += f'\n\n<a href="{html.escape(supported_url)}">Danh sách hỗ trợ</a>'
         return text
 
     def _check_text(self, raw: str) -> str:
