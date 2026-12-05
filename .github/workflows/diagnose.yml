@@ -58,6 +58,9 @@ jobs:
         env:
           PROXY_URL: ${{ secrets.PROXY_URL }}
           CAMOUFOX_HEADLESS: virtual
+          # Pin the claimed OS to the host: a macOS UA on a Linux runner is an
+          # incoherence Turnstile scores against.
+          CAMOUFOX_OS: linux
           DIAGNOSE_BACKENDS: camoufox
           LOG_LEVEL: INFO
         run: xvfb-run -a python tools/probe.py --diagnose
@@ -67,5 +70,8 @@ jobs:
         env:
           PROXY_URL: ${{ secrets.PROXY_URL }}
           CAMOUFOX_HEADLESS: virtual
+          # Pin the claimed OS to the host: a macOS UA on a Linux runner is an
+          # incoherence Turnstile scores against.
+          CAMOUFOX_OS: linux
           LOG_LEVEL: INFO
         run: xvfb-run -a python tools/probe.py "${{ inputs.url }}"

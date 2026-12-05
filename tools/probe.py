@@ -63,6 +63,7 @@ async def diagnose_backend(backend: str) -> bool:
         ClientConfig(
             backend=backend,
             headless=os.environ.get("CAMOUFOX_HEADLESS", "virtual"),
+            os_list=os.environ.get("CAMOUFOX_OS", "").strip().lower() or None,
             turnstile_timeout=45,
         )
     )

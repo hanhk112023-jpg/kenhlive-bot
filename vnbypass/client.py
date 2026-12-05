@@ -34,6 +34,14 @@ SITE_HOSTS = ("vnbypass.com",)
 # Prefs Turnstile cannot work without. Every entry here exists because the
 # challenge fails, silently, when it is left at its Firefox default.
 TURNSTILE_PREFS: dict[str, Any] = {
+    # The category is the master switch: "standard" turns on Fingerprinting
+    # Protection, which blocks a third party from reading canvas — exactly what
+    # the challenge does — and the block is silent in the UI. Leaving it at
+    # "standard" while flipping the individual trackingprotection.* prefs does
+    # nothing, because FPP is what fires.
+    "browser.contentblocking.category": "off",
+    "privacy.fingerprintingProtection": False,
+    "privacy.fingerprintingProtection.pbmode": False,
     "privacy.trackingprotection.enabled": False,
     "privacy.trackingprotection.pbmode.enabled": False,
     "privacy.trackingprotection.socialtracking.enabled": False,
@@ -41,9 +49,10 @@ TURNSTILE_PREFS: dict[str, Any] = {
     "privacy.trackingprotection.fingerprinting.enabled": False,
     "privacy.trackingprotection.emailtracking.enabled": False,
     "privacy.annotate_channels.strict_list.enabled": False,
-    "browser.contentblocking.category": "standard",
     # Partitioned storage is what puts the Turnstile iframe in its own
     # userContext (the "^userContextId=N" in the blocked-request log).
+    "privacy.restrict3rdpartystorage.enabled": False,
+    "privacy.restrict3rdpartystorage.partitionedHosts": "",
     "privacy.partition.network_state": False,
     "privacy.partition.serviceWorkers": False,
     "privacy.partition.always_partition_third_party_non_cookie_storage": False,

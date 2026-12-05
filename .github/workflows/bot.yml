@@ -62,6 +62,9 @@ jobs:
           PROXY_URL: ${{ secrets.PROXY_URL }}
           BROWSER_BACKEND: camoufox
           CAMOUFOX_HEADLESS: virtual
+          # Pin the claimed OS to the host: a macOS UA on a Linux runner is an
+          # incoherence Turnstile scores against.
+          CAMOUFOX_OS: linux
           MAX_RUNTIME_MINUTES: "340"
           TURNSTILE_TIMEOUT_SECONDS: "120"
           LOG_LEVEL: INFO
