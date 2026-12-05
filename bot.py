@@ -656,7 +656,7 @@ class App:
             return f"{head}\n<code>{route}</code>\n\n<pre>{html.escape(last.result)}</pre>"
 
         message = last.message or "link này chưa được hỗ trợ."
-        text = f"❌ <b>Không bypass được</b>\n{html.escape(message)}"
+        text = self._failure_text(message, last.supported_url)
         text += f"\n<code>{route}</code>"
         if last.supported_url:
             text += f'\n\n<a href="{html.escape(last.supported_url)}">Danh sách hỗ trợ</a>'
@@ -673,11 +673,21 @@ class App:
                 head += f" · captcha {result.captcha_rounds}"
             return f"{head}\n\n<pre>{body}</pre>"
 
-        message = result.message or "link này chưa được hỗ trợ."
-        text = f"❌ <b>Không bypass được</b>\n{html.escape(message)}"
-        if result.supported_url:
-            text += f'\n\n<a href="{html.escape(result.supported_url)}">Danh sách hỗ trợ</a>'
+        text = self._failure_text(result.message or "link này chưa được hỗ trợ.", result.supported_url)
         text += f"\n\n<i>{html.escape(job.url)}</i>"
+        return text
+
+    def _failure_text(self, message: str, supported_url: str = "") -> str:
+        text = f"❌ <b>Không bypass được</b>\n{html.escape(message)}"
+        if "turnstile" in message.lower() and not self.cfg.proxy:
+            # Measured: the same code and URL pass or fail run to run on a runner
+            # IP, always with Cloudflare error 600010 when it fails.
+            text += (
+                "\n\n<i>Cloudflare chấm IP của runner là bot. Thêm secret "
+                "<code>PROXY_URL</code> (proxy dân dụng) là cách sửa, không phải sửa code.</i>"
+            )
+        if supported_url:
+            text += f'\n\n<a href="{html.escape(supported_url)}">Danh sách hỗ trợ</a>'
         return text
 
     def _check_text(self, raw: str) -> str:

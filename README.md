@@ -32,6 +32,10 @@ gh workflow enable vnbypass-bot
 
 Bốn chặn ngõ đã gỡ để bot chạy được lần nào hay lần ấy nằm ở mục 2.
 
+**Trạng thái thật của bot (đo trên runner, không phải phỏng đoán):** API và toàn bộ luồng đã chạy đúng end-to-end — run `47519864837` trả về đúng link mediafire. Nhưng Turnstile trên IP datacenter của GitHub chỉ qua khoảng 2/8 lần; khi trượt, Cloudflare luôn trả `600010`. Đã loại trừ: uBlock Origin, content blocking + Fingerprinting Protection, DNS AAAA, WebGL, điều hướng popunder, UA lệch HĐH. Cái còn lại là uy tín IP.
+
+Vì vậy `_run_hop` thử **3 lần** cho mỗi hop, mỗi lần dựng lại trình duyệt; tỉ lệ qua một job vì thế cao hơn một lần thử đơn lẻ. Muốn ổn định thật thì phải có `PROXY_URL` dân dụng — thêm một secret, không sửa dòng code nào. Khi chưa có proxy, tin nhắn lỗi tự nói điều đó.
+
 ## 1. API vnbypass — bản đồ đầy đủ
 
 Ba endpoint. Không có endpoint nào cần `cf_clearance`, không cần cookie phiên, không cần đăng nhập.
