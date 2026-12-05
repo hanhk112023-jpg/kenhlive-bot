@@ -1,0 +1,61 @@
+name: Refresh supported sites
+
+# Keeps vnbypass/supported.py in sync with https://vnbypass.com/supported.
+# The bot reads that file at startup, so a scheduled commit here is picked up
+# by the next bot restart without any code change.
+on:
+  schedule:
+    - cron: "17 * * * *"   # 17 phút mỗi giờ, lệch với cron */15 của bot
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: refresh-supported
+  cancel-in-progress: true
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Fetch the live list and regenerate supported.py
+        id: refresh
+        run: python tools/refresh_supported.py
+
+      - name: Commit only when the list actually changed
+        id: commit
+        run: |
+          if git diff --quiet -- vnbypass/supported.py; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "no change"
+            exit 0
+          fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add vnbypass/supported.py
+          git commit -m "Cập nhật danh sách site hỗ trợ từ vnbypass.com"
+          git push
+
+      - name: Restart the bot so it picks up the new list
+        if: steps.commit.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A fresh dispatch takes over at the next cron tick; force the
+          # current run to stop so the queued one starts immediately.
+          sleep 2
+          for id in $(gh api repos/$GITHUB_REPOSITORY/actions/workflows/442022243/runs \
+            --jq '.workflow_runs[] | select(.status=="in_progress" or .status=="queued") | .id'); do
+            gh api -X POST repos/$GITHUB_REPOSITORY/actions/runs/$id/cancel >/dev/null 2>&1 || true
+          done
+          gh api -X POST repos/$GITHUB_REPOSITORY/actions/workflows/442022243/dispatches \
+            -f ref=main

@@ -729,8 +729,8 @@ class App:
         match = support.lookup(url)
         if not match.known:
             return (
-                f"❌ <code>{html.escape(match.host or raw)}</code> không có trong danh sách.\n"
-                f"Vẫn có thể chạy — gửi link để thử.\n{SUPPORTED_URL}"
+                f"❌ <code>{html.escape(match.host or raw)}</code> chưa có trong danh sách.\n"
+                "Vẫn có thể chạy — gửi link để thử."
             )
         names = ", ".join(match.platforms)
         return (
@@ -742,7 +742,7 @@ class App:
     def _supported_text(self, query: str) -> str:
         rows = support.search(query, limit=200)
         if not rows:
-            return f"Không có mục nào khớp <code>{html.escape(query)}</code>.\n{SUPPORTED_URL}"
+            return f"Không có mục nào khớp <code>{html.escape(query)}</code>."
         lines = [f"<b>{support.PLATFORM_COUNT} nền tảng · {support.DOMAIN_COUNT} domain</b>"]
         if query:
             lines.append(f"lọc theo: <code>{html.escape(query)}</code>")
@@ -751,7 +751,6 @@ class App:
             lines.append(f"· <b>{html.escape(platform)}</b> — <code>{doms}</code>")
         if not query:
             lines.append("\nHost ngoài danh sách vẫn gửi được, bot thử luôn.")
-            lines.append(f'<a href="{SUPPORTED_URL}">Danh sách đầy đủ trên web</a>')
         return "\n".join(lines)
 
     def _ping_text(self) -> str:
