@@ -204,6 +204,13 @@ class Client:
         self._blocked: list[str] = []
         self._kept: list[str] = []
         self._blank_windows: list[Any] = []
+        # Whether the current page has already produced a Turnstile token. A
+        # token is single-use, so the page has to be reloaded before the next
+        # hop. The first hop does not need a reload: start() has just loaded
+        # the page, and loading it again loads api.js twice and renders the
+        # widget three times for one sitekey, which Cloudflare answers with
+        # error 600010.
+        self._token_used = False
         self._eval_seq = 0
 
     # ---------------------------------------------------------------- lifecycle
@@ -559,9 +566,11 @@ class Client:
         on_progress: ProgressHandler | None = None,
     ) -> Result:
         assert self._page is not None
-        # A Turnstile token is single-use: reload to get a fresh widget state.
-        await _emit(on_progress, "load")
-        await self._load()
+        # A Turnstile token is single-use: the page has to be reloaded before
+        # the next hop. The first hop uses the page start() already loaded.
+        if self._token_used:
+            await _emit(on_progress, "load")
+            await self._load()
 
         await _emit(on_progress, "turnstile")
         # Our own render is a fast path, not the only path: the page loads its own
@@ -571,6 +580,7 @@ class Client:
         verdict = await self._render_turnstile()
         log.info("widget: %s", verdict)
         turnstile = await self._turnstile_token(on_progress, verdict)
+        self._token_used = True
         await _emit(on_progress, "v3")
         v3 = await self._v3_token()
         log.info(
