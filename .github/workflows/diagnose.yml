@@ -13,6 +13,10 @@ on:
         description: "Chế độ WebGL: off | software | accel"
         required: false
         default: "software"
+      prefs:
+        description: "Bộ prefs: current | legacy (bộ của run thành công)"
+        required: false
+        default: "current"
 
 permissions:
   contents: read
@@ -68,6 +72,7 @@ jobs:
           DIAGNOSE_BACKENDS: camoufox
           CAMOUFOX_BLOCK_WEBGL: ${{ vars.CAMOUFOX_BLOCK_WEBGL || '0' }}
           CAMOUFOX_WEBGL_MODE: ${{ inputs.webgl || 'software' }}
+          CAMOUFOX_PREFS: ${{ inputs.prefs || 'current' }}
           LOG_LEVEL: INFO
         run: xvfb-run -a python tools/probe.py --diagnose
 

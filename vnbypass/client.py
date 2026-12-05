@@ -119,6 +119,31 @@ TURNSTILE_PREFS: dict[str, Any] = {
     "webgl.force-enabled": True,
     "dom.enable_performance_observer": True,
 }
+# The profile that produced a working token (run 47519864837, commit 52b930a).
+# Kept so the current settings can be compared against a known-good baseline
+# instead of guessing which change broke the challenge.
+LEGACY_PREFS: dict[str, Any] = {
+    "privacy.trackingprotection.enabled": False,
+    "privacy.trackingprotection.pbmode.enabled": False,
+    "privacy.trackingprotection.socialtracking.enabled": False,
+    "privacy.trackingprotection.cryptomining.enabled": False,
+    "privacy.trackingprotection.fingerprinting.enabled": False,
+    "privacy.trackingprotection.emailtracking.enabled": False,
+    "privacy.annotate_channels.strict_list.enabled": False,
+    "browser.contentblocking.category": "standard",
+    "privacy.partition.network_state": False,
+    "privacy.partition.serviceWorkers": False,
+    "privacy.partition.always_partition_third_party_non_cookie_storage": False,
+    "network.cookie.cookieBehavior": 0,
+    "network.cookie.sameSite.noneRequiresSecure": False,
+    "dom.storage_access.enabled": False,
+    "privacy.userContext.enabled": False,
+    "privacy.resistFingerprinting": False,
+    "webgl.disabled": False,
+    "webgl.force-enabled": True,
+    "dom.enable_performance_observer": True,
+}
+
 # The challenge iframe has no stable src (it is about:blank on some renders),
 # so it is addressed by position inside the widget instead of by URL.
 CHALLENGE_FRAME = '#turnstileWidget iframe'
@@ -162,6 +187,7 @@ class ClientConfig:
     backend: str = "camoufox"        # camoufox | chromium | firefox
     block_webgl: bool = False
     webgl_mode: str = "software"
+    prefs_profile: str = "current"
     headless: Any = "virtual"        # "virtual" | True | False
     humanize: Any = True
     locale: str = "vi-VN"
@@ -251,7 +277,7 @@ class Client:
             # the widget retries forever without issuing a token. Turnstile needs
             # unpartitioned third-party storage and canvas access to work at all.
             "firefox_user_prefs": {
-                **TURNSTILE_PREFS,
+                **(LEGACY_PREFS if self.cfg.prefs_profile == "legacy" else TURNSTILE_PREFS),
                 **WEBGL_PREFS.get(self.cfg.webgl_mode, {}),
             },
             # disable_coop is deliberate; silence camoufox's leak warning for it.
