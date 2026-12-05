@@ -41,7 +41,7 @@ HELP = (
     "/status — trạng thái hàng đợi\n"
     "/id — id Telegram của bạn\n\n"
     f"Danh sách hiện tại: {PLATFORM_COUNT} nền tảng · {DOMAIN_COUNT} domain.\n"
-    "Link ngoài danh sách vẫn có thể chạy — bot sẽ hỏi trước khi thử.\n"
+    "Mọi link đều được thử, kể cả host ngoài danh sách.\n"
     "Nếu kết quả vẫn là một link rút gọn đã biết, bot tự chạy tiếp (tối đa "
     "3 lượt) cho tới link đích."
 )
@@ -114,14 +114,6 @@ class Job:
     url: str
     enqueued_at: float
     note: str = ""
-
-
-@dataclass(slots=True)
-class Attempt:
-    """An unsupported link the operator explicitly asked to try anyway."""
-    url: str
-    chat_id: int
-    user_id: int
 
 
 STAGES: dict[str, tuple[str, str]] = {
@@ -248,7 +240,6 @@ class App:
         self.queue: asyncio.Queue[Job] = asyncio.Queue(maxsize=cfg.queue_size)
         self.stop = asyncio.Event()
         self._pending_captcha: dict[int, asyncio.Future] = {}
-        self._attempts: dict[str, Attempt] = {}
         self._active: set[int] = set()
         self._last_submit = 0.0
         self._last_user: dict[int, float] = {}
@@ -366,14 +357,9 @@ class App:
 
         if not self._allowed(user_id):
             return
-        if not data.startswith("try:"):
-            return
-
-        attempt = self._attempts.pop(data[4:], None)
-        if not attempt:
-            await self.tg.send_message(chat_id, "Yêu cầu đã hết hạn, gửi lại link.")
-            return
-        await self._enqueue(chat_id, user_id, attempt.url, note="host ngoài danh sách — thử trực tiếp")
+        # Buttons from an older deployment: the confirmation gate is gone, so the
+        # only thing left to do is point the user back at the input.
+        await self.tg.send_message(chat_id, "Nút này không còn dùng. Gửi lại link là bot chạy luôn.")
 
     # ---------------------------------------------------------------------- jobs
     async def _submit_link(self, chat_id: int, user_id: int, raw: str) -> None:
@@ -382,22 +368,12 @@ class App:
             await self.tg.send_message(chat_id, "Link không hợp lệ. Cần dạng <code>https://…</code>")
             return
 
+        # No gate. The published list is what /supported shows, not a whitelist:
+        # the site itself says links from elsewhere often work, and the server is
+        # the only authority on what it can resolve.
         match = support.lookup(url)
-        if match.known:
-            await self._enqueue(chat_id, user_id, url, note=f"{match.platforms[0]} · {match.engine}")
-            return
-
-        key = f"{user_id:x}{int(time.time() * 1000):x}"
-        self._attempts[key] = Attempt(url=url, chat_id=chat_id, user_id=user_id)
-        await self.tg.send_message(
-            chat_id,
-            f"⚠️ <code>{html.escape(match.host or raw)}</code> không có trong danh sách "
-            f"{DOMAIN_COUNT} domain đã công bố.\n"
-            "Server vẫn có thể xử lý. Mỗi lần thử tốn một lượt giải Turnstile nên bot hỏi trước.",
-            reply_markup={
-                "inline_keyboard": [[{"text": "Vẫn thử", "callback_data": f"try:{key}"}]]
-            },
-        )
+        note = f"{match.platforms[0]} · {match.engine}" if match.known else f"{match.host} · ngoài danh sách"
+        await self._enqueue(chat_id, user_id, url, note=note)
 
     async def _enqueue(self, chat_id: int, user_id: int, url: str, note: str = "") -> None:
         if user_id in self._active:

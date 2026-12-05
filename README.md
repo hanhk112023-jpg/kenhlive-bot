@@ -32,6 +32,7 @@ Xác nhận: HMAC tính lại từ `token` + `envelope` của request đã bắt
 
 ### Cổng chặn, theo đúng thứ tự server kiểm tra
 
+0. **Không có gì.** API không đòi cookie, không đòi `cf_clearance`, không đòi đăng nhập. Cái duy nhất chặn được là Turnstile ở bước 4.
 1. **User-Agent.** `python-requests/2.31.0` hoặc UA rỗng → `403 {"message":"Forbidden"}`. UA trình duyệt bất kỳ → qua.
 2. **URL.** Không bắt đầu bằng `http://` / `https://` → `400 Please enter a full URL starting with http:// or https://`. Kiểm tra này xảy ra **trước** Turnstile, nên bot chặn tại máy.
 3. **Phiên ký.** Thiếu header hoặc chữ ký sai → `403 Invalid or expired request session`.
@@ -110,7 +111,9 @@ Các bước: `Nạp trang` → `reCAPTCHA v3` → `Cloudflare Turnstile` (đế
 
 ### Kiểm tra link hỗ trợ
 
-`vnbypass/support.py` so host đã chuẩn hoá (bỏ `www.`, lowercase) với bảng domain, khớp chính xác hoặc khớp hậu tố (`a.b.link4m.org` khớp `link4m.org`). Link lạ không bị từ chối thẳng — bot hỏi trước bằng nút **Vẫn thử**, vì mỗi lần thử tốn một lượt giải Turnstile và server có thể xử lý được cả link ngoài danh sách.
+Bot **không chặn link nào**. Danh sách domain chỉ dùng để: hiện nhãn trong tin nhắn, trả lời `/check`, và quyết định có chạy tiếp hop sau hay không. Mọi link gửi tới đều được đẩy vào hàng đợi và thử, vì server mới là bên quyết định nó xử lý được gì — trang `/supported` tự ghi "paste it anyway — it often still works".
+
+`vnbypass/support.py` so host đã chuẩn hoá (bỏ `www.`, lowercase) với bảng domain, khớp chính xác hoặc khớp hậu tố (`a.b.link4m.org` khớp `link4m.org`).
 
 Danh sách sinh từ HTML của `https://vnbypass.com/supported` (90 domain, trang tự ghi "72 domains" — con số của trang đã cũ so với chính markup của nó):
 
@@ -164,6 +167,7 @@ Chạy được trên máy này:
 - Thuật toán ký: JS trong `vnbypass/js.py` chạy dưới Node với `fetch` giả lập, tạo ra đúng `X-Web-Sig` và đúng body của request đã bắt trong HAR.
 - Endpoint: `/api/web/challenge` trả 200 với UA trình duyệt và 403 với UA `python-requests`; chữ ký sai → `Invalid or expired request session`; challenge dùng lại → hết hạn; URL sai → 400; sai Turnstile → `Browser verification failed`; quá tần suất → 429.
 - Toàn bộ tầng Python: kiểm tra hỗ trợ, chuẩn hoá link, format tin nhắn, hàng đợi, cooldown, định tuyến lệnh, future captcha, multipart Telegram, payload `setMyCommands`, và vòng đời job (success / captcha→answer / skip ceiling / 429 / 400 / mất trang khi poll / nạp lại trang mỗi job) — chạy với trang giả.
+- Turnstile: uBlock Origin đi kèm camoufox bị loại khỏi launch options; widget được bot tự render (không phụ thuộc loader của trang); lỗi render trả về ngay thay vì chờ 90s; hook `requestfailed` ghi lại request bị chặn.
 - Chuỗi bypass và trạng thái trực tiếp: 1 hop, 2 hop, chạm trần `MAX_CHAIN_HOPS`, chống vòng lặp, dừng khi lỗi, retry sau 429, restart trình duyệt khi lỗi transport, một tin nhắn trạng thái duy nhất, câu chữ từng stage, `/status` hiện job đang chạy — 27 case, tất cả pass.
 
 **Chưa** chạy được: phần camoufox thật. Bản tải về là 1.3 GB nén, giải nén ~3 GB, máy này chỉ còn 400 MB trống nên `camoufox fetch` dừng ở `No space left on device`. Vì vậy đường đi `mở trang → chờ token Turnstile → submit` mới chỉ đúng về mặt giao thức, chưa có lần chạy thật nào xác nhận Turnstile chấp nhận fingerprint của camoufox trên IP của runner. Kiểm tra bằng `tools/probe.py` trên máy còn đĩa, hoặc xem log lần chạy đầu tiên trên Actions.
@@ -172,7 +176,8 @@ Chạy được trên máy này:
 
 | Log | Nghĩa | Sửa |
 |---|---|---|
-| `turnstile produced no token in 90s` | widget không render hoặc bị chấm điểm thấp | thêm `PROXY_URL` residential; thử `CAMOUFOX_HEADLESS=false` với `xvfb-run` |
+| `turnstile widget could not be rendered: {... 'reason': 'api-missing'}` | `api.js` của Cloudflare không chạy được — thường do uBlock Origin chặn | đã xử lý: `exclude_addons=[DefaultAddons.UBO]` trong `vnbypass/client.py`. Nếu tái diễn, xem khoá `blocked` trong log (ghi lại request bị chặn) |
+| `turnstile produced no token in 90s: {...}` | widget render nhưng không nhả token — IP bị chấm điểm thấp | thêm `PROXY_URL` residential |
 | `CannotFindXvfb` | thiếu xvfb | `sudo apt-get install -y xvfb` (workflow đã làm) |
 | `429` liên tục | IP bị giới hạn | tăng `MIN_SUBMIT_INTERVAL`, hoặc dùng proxy |
 | `another poller is running` | hai instance cùng token | kiểm tra `concurrency` trong workflow |

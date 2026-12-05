@@ -18,6 +18,7 @@ import urllib.parse
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional
 
+from camoufox import DefaultAddons
 from camoufox.async_api import AsyncCamoufox
 
 from . import js
@@ -78,6 +79,11 @@ class Client:
         self._cm: AsyncCamoufox | None = None
         self._browser: Any = None
         self._page: Any = None
+        # Requests the browser refused to make. uBlock Origin (bundled with
+        # camoufox) blocks parts of challenges.cloudflare.com, which leaves
+        # window.turnstile undefined and the widget blank; recording the failure
+        # is what turns "no token" into a diagnosable line.
+        self._blocked: list[str] = []
 
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
@@ -89,6 +95,10 @@ class Client:
             # the click is refused by COOP and the widget can never be satisfied.
             "disable_coop": True,
             "enable_cache": True,
+            # camoufox bundles uBlock Origin and enables it by default. Its
+            # filter lists break Turnstile outright: api.js never loads, so
+            # window.turnstile stays undefined and no token is ever issued.
+            "exclude_addons": [DefaultAddons.UBO],
         }
         if self.cfg.os_list:
             options["os"] = self.cfg.os_list
@@ -103,6 +113,7 @@ class Client:
         await page.add_init_script(js.TURNSTILE_MIRROR)
         page.set_default_timeout(30_000)
         page.set_default_navigation_timeout(45_000)
+        page.on("requestfailed", self._on_request_failed)
         self._page = page
         await self._load()
         log.info("browser ready")
@@ -134,6 +145,16 @@ class Client:
         await self.close()
 
     # ------------------------------------------------------------------ internals
+    def _on_request_failed(self, request: Any) -> None:
+        try:
+            url = request.url
+            if "cloudflare" not in url and "turnstile" not in url:
+                return
+            self._blocked.append(f"{getattr(request, 'failure', '')} {url[:100]}")
+            del self._blocked[:-5]
+        except Exception:  # noqa: BLE001 - a diagnostic hook must never raise
+            pass
+
     async def _load(self) -> None:
         if self._page is None:
             raise BypassError("browser page is not open")
@@ -157,6 +178,16 @@ class Client:
             log.info("clicked turnstile checkbox")
         except Exception:  # noqa: BLE001 - widget may already be past this stage
             pass
+
+    async def _render_turnstile(self) -> dict[str, Any]:
+        """Render the widget ourselves instead of trusting the page's loader."""
+        assert self._page is not None
+        try:
+            verdict = await self._page.evaluate(js.RENDER) or {}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "reason": "evaluate-failed", "detail": str(exc)}
+        log.info("turnstile render: %s", verdict)
+        return verdict
 
     async def _turnstile_token(self, on_progress: ProgressHandler | None = None) -> str:
         """Wait for the widget to hand the page a token."""
@@ -186,12 +217,16 @@ class Client:
                 await self._click_checkbox()
             await asyncio.sleep(1.0)
 
-        state = {}
+        state: dict[str, Any] = {}
         try:
             state = await self._page.evaluate(js.STATE) or {}
         except Exception:  # noqa: BLE001
             pass
-        raise BypassError(f"turnstile produced no token in {self.cfg.turnstile_timeout:.0f}s: {state}")
+        if self._blocked:
+            state["blocked"] = list(self._blocked)
+        raise BypassError(
+            f"turnstile produced no token in {self.cfg.turnstile_timeout:.0f}s: {state}"
+        )
 
     async def _v3_token(self) -> str:
         """reCAPTCHA v3 token. Optional for the server; empty when unavailable."""
@@ -222,10 +257,19 @@ class Client:
         await _emit(on_progress, "load")
         await self._load()
 
+        await _emit(on_progress, "turnstile")
+        verdict = await self._render_turnstile()
+        if not verdict.get("ok"):
+            # api-missing means api.js never executed; waiting 90s for a widget
+            # that cannot exist only hides the reason.
+            raise BypassError(f"turnstile widget could not be rendered: {verdict}")
+        turnstile = await self._turnstile_token(on_progress)
         await _emit(on_progress, "v3")
         v3 = await self._v3_token()
-        turnstile = await self._turnstile_token(on_progress)
-        log.info("tokens: turnstile=%d chars, v3=%d chars", len(turnstile), len(v3))
+        log.info(
+            "tokens: turnstile=%d chars, v3=%d chars (render=%s)",
+            len(turnstile), len(v3), verdict.get("reason", "ok"),
+        )
 
         await _emit(on_progress, "submit")
         submitted = await self._page.evaluate(

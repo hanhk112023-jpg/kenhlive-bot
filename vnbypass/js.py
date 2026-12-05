@@ -34,6 +34,74 @@ TURNSTILE_MIRROR = """
 })();
 """
 
+# Load Turnstile ourselves and render the widget into #turnstileWidget.
+#
+# The page does this on its own, but its loader can be blocked (uBlock Origin
+# ships with camoufox and blocks parts of challenges.cloudflare.com), and its
+# 20s watchdog then gives up silently. Owning the render means we know whether
+# api.js loaded and we get the error code when it did not.
+RENDER = """
+async () => {
+  const setToken = (value) => document.documentElement.setAttribute('data-ts-token', value || '');
+  const setError = (value) => document.documentElement.setAttribute('data-ts-error', value == null ? '' : String(value));
+  setToken('');
+  setError('');
+
+  let key = String(window.__TURNSTILE_SITE_KEY__ || '').trim();
+  if (!key || key.indexOf('%%') === 0) {
+    try {
+      const res = await fetch('/api/web/challenge', {cache: 'no-store'});
+      const data = await res.json();
+      key = (data && data.siteKey) || '';
+    } catch (e) { /* fall through to the no-sitekey verdict */ }
+  }
+  if (!key) return {ok: false, reason: 'no-sitekey'};
+
+  const apiReady = () => window.turnstile && typeof window.turnstile.render === 'function';
+  if (!apiReady()) {
+    await new Promise((resolve) => {
+      const existing = document.querySelector('script[src*="turnstile/v0/api.js"]');
+      const done = () => resolve();
+      if (existing) {
+        existing.addEventListener('load', done, {once: true});
+        existing.addEventListener('error', done, {once: true});
+        setTimeout(done, 12000);
+        return;
+      }
+      const script = document.createElement('script');
+      script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+      script.async = true;
+      script.addEventListener('load', done, {once: true});
+      script.addEventListener('error', done, {once: true});
+      document.head.appendChild(script);
+      setTimeout(done, 12000);
+    });
+  }
+  if (!apiReady()) return {ok: false, reason: 'api-missing'};
+
+  let host = document.getElementById('turnstileWidget');
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'turnstileWidget';
+    document.body.appendChild(host);
+  }
+  host.innerHTML = '';
+  delete host.dataset.rendered;
+  try {
+    window.__vnWidgetId = window.turnstile.render(host, {
+      sitekey: key,
+      theme: 'dark',
+      callback: (token) => setToken(token),
+      'expired-callback': () => setToken(''),
+      'error-callback': (code) => { setError(code); setToken(''); },
+    });
+  } catch (err) {
+    return {ok: false, reason: 'render-failed', detail: String(err && err.message || err)};
+  }
+  return {ok: true, key: key, rendered: true};
+}
+"""
+
 # reCAPTCHA v3: resolve the site key from the render= parameter the page already
 # shipped, so a key rotation does not need a code change. Injected as a <script>
 # element because that is guaranteed to run in the main world.
@@ -151,11 +219,18 @@ STATE = """
   const frames = Array.from(document.querySelectorAll('iframe'))
     .map((f) => f.getAttribute('src') || '')
     .filter((src) => src.includes('challenges.cloudflare.com'));
+  const fallback = document.getElementById('captchaFallback');
+  const fallbackText = fallback && !fallback.hidden
+    ? String((document.getElementById('captchaFallbackMsg') || {}).textContent || '').trim()
+    : '';
   return {
     token: document.documentElement.getAttribute('data-ts-token') || '',
+    error: document.documentElement.getAttribute('data-ts-error') || '',
     widgetChildren: widget ? widget.children.length : -1,
     turnstileFrames: frames.length,
     ready: typeof window.turnstile !== 'undefined',
+    script: Boolean(document.getElementById('cfTurnstileScript')),
+    fallback: fallbackText.slice(0, 160),
   };
 }
 """
