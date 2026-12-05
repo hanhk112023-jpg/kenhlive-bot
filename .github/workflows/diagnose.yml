@@ -62,6 +62,7 @@ jobs:
           # incoherence Turnstile scores against.
           CAMOUFOX_OS: linux
           DIAGNOSE_BACKENDS: camoufox
+          CAMOUFOX_BLOCK_WEBGL: ${{ vars.CAMOUFOX_BLOCK_WEBGL || '0' }}
           LOG_LEVEL: INFO
         run: xvfb-run -a python tools/probe.py --diagnose
 

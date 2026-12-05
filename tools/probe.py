@@ -65,6 +65,7 @@ async def diagnose_backend(backend: str) -> bool:
             headless=os.environ.get("CAMOUFOX_HEADLESS", "virtual"),
             os_list=os.environ.get("CAMOUFOX_OS", "").strip().lower() or None,
             turnstile_timeout=45,
+            block_webgl=os.environ.get("CAMOUFOX_BLOCK_WEBGL", "0") == "1",
         )
     )
     console: list[str] = []

@@ -108,6 +108,7 @@ class ClientConfig:
     # Measured on a GitHub runner: camoufox reaches a token, chromium is refused
     # with Turnstile error 600010, firefox never finishes the challenge.
     backend: str = "camoufox"        # camoufox | chromium | firefox
+    block_webgl: bool = False
     headless: Any = "virtual"        # "virtual" | True | False
     humanize: Any = True
     locale: str = "vi-VN"
@@ -179,6 +180,7 @@ class Client:
             # filter lists break Turnstile outright: api.js never loads, so
             # window.turnstile stays undefined and no token is ever issued.
             "exclude_addons": [DefaultAddons.UBO],
+            "block_webgl": self.cfg.block_webgl,
             # Firefox's own protections are the second blocker, and the subtler
             # one. Enhanced Tracking Protection blocks the Turnstile iframe from
             # reading canvas ("Blocked ... third party from extracting canvas
