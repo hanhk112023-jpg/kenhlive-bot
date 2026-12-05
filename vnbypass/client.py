@@ -419,6 +419,7 @@ class Client:
         # succeeds under camoufox (window.turnstile is briefly undefined while
         # api.js is still in flight). So a failed render is reported, not fatal.
         verdict = await self._render_turnstile()
+        log.info("widget: %s", verdict)
         turnstile = await self._turnstile_token(on_progress, verdict)
         await _emit(on_progress, "v3")
         v3 = await self._v3_token()

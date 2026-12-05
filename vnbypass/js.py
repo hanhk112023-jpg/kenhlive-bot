@@ -36,16 +36,23 @@ TURNSTILE_MIRROR = """
 
 # Load Turnstile ourselves and render the widget into #turnstileWidget.
 #
-# The page does this on its own, but its loader can be blocked (uBlock Origin
-# ships with camoufox and blocks parts of challenges.cloudflare.com), and its
-# 20s watchdog then gives up silently. Owning the render means we know whether
-# api.js loaded and we get the error code when it did not.
+# Strictly non-destructive: the page renders its own widget on load and that is
+# the one that works, so an existing widget is left alone. Wiping the host and
+# calling turnstile.render() a second time for the same sitekey produces a
+# container with no iframe and no token, and the page's own onload has already
+# fired by then, so nothing ever recovers it. Our render is only a fallback for
+# a host that is still empty.
 RENDER = """
 async () => {
-  const setToken = (value) => document.documentElement.setAttribute('data-ts-token', value || '');
   const setError = (value) => document.documentElement.setAttribute('data-ts-error', value == null ? '' : String(value));
-  setToken('');
-  setError('');
+  const apiReady = () => window.turnstile && typeof window.turnstile.render === 'function';
+  const host = document.getElementById('turnstileWidget');
+  const rendered = host && (
+    host.dataset.rendered === '1' ||
+    host.querySelector('input[name="cf-turnstile-response"]') !== null ||
+    host.querySelector('iframe') !== null
+  );
+  if (rendered) return {ok: true, reason: 'existing', ready: apiReady()};
 
   let key = String(window.__TURNSTILE_SITE_KEY__ || '').trim();
   if (!key || key.indexOf('%%') === 0) {
@@ -57,48 +64,32 @@ async () => {
   }
   if (!key) return {ok: false, reason: 'no-sitekey'};
 
-  const apiReady = () => window.turnstile && typeof window.turnstile.render === 'function';
   if (!apiReady()) {
-    await new Promise((resolve) => {
-      const existing = document.querySelector('script[src*="turnstile/v0/api.js"]');
-      const done = () => resolve();
-      if (existing) {
-        existing.addEventListener('load', done, {once: true});
-        existing.addEventListener('error', done, {once: true});
-        setTimeout(done, 12000);
-        return;
-      }
+    const existing = document.querySelector('script[src*="turnstile/v0/api.js"]');
+    if (!existing) {
       const script = document.createElement('script');
       script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
       script.async = true;
-      script.addEventListener('load', done, {once: true});
-      script.addEventListener('error', done, {once: true});
       document.head.appendChild(script);
-      setTimeout(done, 12000);
-    });
+    }
+    return {ok: false, reason: 'api-loading', key: key};
   }
-  if (!apiReady()) return {ok: false, reason: 'api-missing'};
 
-  let host = document.getElementById('turnstileWidget');
-  if (!host) {
-    host = document.createElement('div');
-    host.id = 'turnstileWidget';
-    document.body.appendChild(host);
-  }
-  host.innerHTML = '';
-  delete host.dataset.rendered;
+  const container = host || document.body.appendChild(document.createElement('div'));
+  if (!container.id) container.id = 'turnstileWidget';
+  setError('');
   try {
-    window.__vnWidgetId = window.turnstile.render(host, {
+    window.turnstile.render(container, {
       sitekey: key,
       theme: 'dark',
-      callback: (token) => setToken(token),
-      'expired-callback': () => setToken(''),
-      'error-callback': (code) => { setError(code); setToken(''); },
+      callback: (token) => document.documentElement.setAttribute('data-ts-token', token || ''),
+      'expired-callback': () => document.documentElement.setAttribute('data-ts-token', ''),
+      'error-callback': (code) => setError(code),
     });
   } catch (err) {
     return {ok: false, reason: 'render-failed', detail: String(err && err.message || err)};
   }
-  return {ok: true, key: key, rendered: true};
+  return {ok: true, reason: 'rendered', key: key};
 }
 """
 
