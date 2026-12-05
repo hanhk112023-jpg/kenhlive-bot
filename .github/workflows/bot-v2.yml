@@ -1,4 +1,4 @@
-name: vnbypass-bot
+name: vnbypass-bot (v2)
 
 # Cron every 15 minutes plus a 5h50m job means a fresh run is always queued
 # behind the running one: the concurrency group keeps exactly one active and
