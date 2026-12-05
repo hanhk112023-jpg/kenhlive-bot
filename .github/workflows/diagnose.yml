@@ -1,0 +1,46 @@
+name: Diagnose
+
+# Manual only. Proves the runner can reach a Cloudflare Turnstile token without
+# spending a bypass submit, and prints which requests the browser refused.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/camoufox
+          key: camoufox-${{ runner.os }}-${{ hashFiles('requirements.txt') }}
+
+      - name: Install python deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Install system deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb
+          sudo env "PATH=$PATH" python -m playwright install-deps firefox
+
+      - name: Fetch camoufox build
+        run: python -m camoufox fetch
+
+      - name: Diagnose
+        env:
+          PROXY_URL: ${{ secrets.PROXY_URL }}
+          CAMOUFOX_HEADLESS: virtual
+          LOG_LEVEL: INFO
+        run: python tools/probe.py --diagnose

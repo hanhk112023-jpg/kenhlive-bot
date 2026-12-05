@@ -6,6 +6,7 @@ deploying the bot:
 
     python tools/probe.py https://link4m.org/go/BdOiC
     PROXY_URL=http://user:pass@host:8080 python tools/probe.py <url>
+    python tools/probe.py --diagnose     # browser + Turnstile only, no submit
 
 Captcha prompts are printed to stdout and read from stdin.
 """
@@ -39,9 +40,33 @@ async def ask(captcha: dict) -> dict | None:
     return {"answer": numbers if kind == "order" else sorted(n - 1 for n in numbers)}
 
 
+async def diagnose() -> int:
+    """Prove the browser can reach a Turnstile token without spending a submit."""
+    client = Client(ClientConfig(headless=os.environ.get("CAMOUFOX_HEADLESS", "virtual")))
+    await client.start()
+    ok = False
+    try:
+        verdict = await client._render_turnstile()
+        print(f"render  : {verdict}")
+        try:
+            token = await client._turnstile_token()
+            print(f"token   : {len(token)} chars, prefix {token[:12]!r}")
+            ok = bool(token)
+        except Exception as exc:  # noqa: BLE001 - diagnose prints instead of raising
+            print(f"token   : FAILED {exc}")
+        state = await client._page.evaluate("() => ({ua: navigator.userAgent})")
+        print(f"ua      : {state.get('ua')}")
+        print(f"blocked : {client._blocked or 'none'}")
+    finally:
+        await client.close()
+    return 0 if ok else 1
+
+
 async def main(argv: list[str]) -> int:
+    if len(argv) == 2 and argv[1] == "--diagnose":
+        return await diagnose()
     if len(argv) != 2:
-        print("usage: probe.py <url>", file=sys.stderr)
+        print("usage: probe.py <url> | probe.py --diagnose", file=sys.stderr)
         return 2
 
     proxy = os.environ.get("PROXY_URL", "").strip() or None
