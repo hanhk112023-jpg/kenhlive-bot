@@ -20,6 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from vnbypass import hosts  # noqa: E402
 from vnbypass.client import Client, ClientConfig, proxy_from_url  # noqa: E402
 
 
@@ -109,6 +110,8 @@ async def diagnose_backend(backend: str) -> bool:
 
 async def diagnose() -> int:
     """Try each backend and report which one can reach a Turnstile token."""
+    pinned = hosts.ensure()
+    print(f"hosts   : {pinned or 'already resolvable (or not writable - use sudo)'}")
     wanted = os.environ.get("DIAGNOSE_BACKENDS", "camoufox,firefox,chromium").split(",")
     results = {}
     for backend in [b.strip() for b in wanted if b.strip()]:

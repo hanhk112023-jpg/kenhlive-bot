@@ -52,6 +52,9 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python -m camoufox fetch
 
+      - name: Pin IPv4 for IPv6-only challenge host
+        run: sudo python -m vnbypass.hosts
+
       - name: Run bot
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}

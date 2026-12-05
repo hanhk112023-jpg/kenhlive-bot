@@ -17,7 +17,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from vnbypass import support
+from vnbypass import hosts, support
 from vnbypass.client import BypassError, Client, ClientConfig, RateLimited, Result, proxy_from_url
 from vnbypass.supported import DOMAIN_COUNT, PLATFORM_COUNT
 from vnbypass.tg import Conflict, Telegram, TelegramError
@@ -68,6 +68,7 @@ class Config:
     allowed: set[int] = field(default_factory=set)
     proxy: str | None = None
     headless: Any = "virtual"
+    backend: str = "camoufox"
     os_list: str | None = None
     geoip: bool = False
     min_interval: float = 6.0
@@ -95,6 +96,7 @@ class Config:
             allowed=allowed,
             proxy=os.environ.get("PROXY_URL", "").strip() or None,
             headless=headless,
+            backend=os.environ.get("BROWSER_BACKEND", "camoufox").strip().lower(),
             os_list=os.environ.get("CAMOUFOX_OS", "").strip().lower() or None,
             geoip=os.environ.get("CAMOUFOX_GEOIP", "0") == "1",
             min_interval=float(os.environ.get("MIN_SUBMIT_INTERVAL", "6")),
@@ -687,9 +689,18 @@ async def main() -> int:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     cfg = Config.from_env()
+
+    # Turnstile fetches brunhild.challenges.cloudflare.com, which publishes AAAA
+    # only. Best effort here (works as root, logs a hint otherwise); the
+    # workflow runs the same step under sudo.
+    pinned = hosts.ensure()
+    if pinned:
+        log.info("pinned IPv4 aliases: %s", pinned)
+
     client_config = ClientConfig(
         headless=cfg.headless,
         os_list=cfg.os_list,
+        backend=cfg.backend,
         proxy=proxy_from_url(cfg.proxy) if cfg.proxy else None,
         geoip=cfg.geoip,
         turnstile_timeout=cfg.turnstile_timeout,
