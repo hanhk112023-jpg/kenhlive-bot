@@ -8,8 +8,11 @@ on:
     - cron: "*/15 * * * *"
   workflow_dispatch:
 
+# The group name carries a version because a slot held by a cancelled run never
+# releases on its own: the workflow then queues forever while other workflows on
+# the same repo schedule normally. Bumping the suffix is the reset.
 concurrency:
-  group: vnbypass-bot
+  group: vnbypass-bot-v2
   cancel-in-progress: false
 
 permissions:
