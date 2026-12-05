@@ -16,6 +16,7 @@ import asyncio
 import json
 import logging
 import urllib.parse
+import urllib.parse
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional
 
@@ -28,6 +29,7 @@ from . import js
 log = logging.getLogger(__name__)
 
 BASE = "https://vnbypass.com"
+SITE_HOSTS = ("vnbypass.com",)
 
 # Prefs Turnstile cannot work without. Every entry here exists because the
 # challenge fails, silently, when it is left at its Firefox default.
@@ -133,6 +135,8 @@ class Client:
             await self._start_playwright()
 
         page = await self._browser.new_page()
+        await page.route("**/*", self._guard)
+        page.context.on("page", self._close_extra_page)
         await page.add_init_script(js.TURNSTILE_MIRROR)
         page.set_default_timeout(30_000)
         page.set_default_navigation_timeout(45_000)
@@ -274,6 +278,39 @@ class Client:
             await asyncio.sleep(0.05)
         raise BypassError(f"in-page script did not finish in {timeout:.0f}s")
 
+    async def _guard(self, route: Any) -> None:
+        """Keep the main frame on vnbypass.com.
+
+        The page runs popunder ad scripts. When a popunder is blocked they
+        sometimes navigate the top frame to the advertiser instead, which takes
+        the Turnstile widget with them: the widget host disappears, the token
+        never arrives, and the failure looks like a captcha problem. Only
+        top-level navigations are refused; Turnstile's own iframes are
+        sub-frames and pass through.
+        """
+        request = route.request
+        try:
+            if request.is_navigation_request() and request.frame == self._page.main_frame:
+                host = (urllib.parse.urlsplit(request.url).hostname or "").lower()
+                if host and not host.endswith(SITE_HOSTS):
+                    log.warning("blocked main-frame navigation to %s", request.url[:90])
+                    await route.abort()
+                    return
+        except Exception:  # noqa: BLE001 - a broken guard must not break the page
+            pass
+        try:
+            await route.continue_()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _close_extra_page(self, other: Any) -> None:
+        """Popunders open tabs; they cost memory and do nothing for the job."""
+        try:
+            if other is not self._page:
+                asyncio.get_running_loop().create_task(other.close())
+        except Exception:  # noqa: BLE001
+            pass
+
     def _on_request_failed(self, request: Any) -> None:
         try:
             url = request.url
@@ -350,6 +387,11 @@ class Client:
         clicked = 0
         tick = 0
         while loop.time() < deadline:
+            current = urllib.parse.urlsplit(self._page.url).hostname or ""
+            if current and not current.endswith(SITE_HOSTS):
+                # Someone navigated away; the widget is gone with it. Fail now so
+                # the hop retry can reload instead of waiting out the timeout.
+                raise BypassError(f"page left vnbypass.com for {current}")
             # The widget's own hidden input is the authoritative copy; the DOM
             # attribute is a mirror that can lag or miss a write entirely.
             try:
