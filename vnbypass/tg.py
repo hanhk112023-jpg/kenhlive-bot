@@ -162,6 +162,13 @@ class Telegram:
         """Clear whatever an earlier bot on this token left in the `/` menu."""
         await self.call("deleteMyCommands")
 
+    async def set_chat_menu_button(self, url: str) -> None:
+        """Pin a Web App button to the bot's chat menu bar."""
+        await self.call(
+            "setChatMenuButton",
+            menu_button={"type": "web_app", "text": "Bypass link", "web_app": {"url": url}},
+        )
+
     async def set_description(self, description: str) -> None:
         await self.call("setMyDescription", description=description[:512])
 

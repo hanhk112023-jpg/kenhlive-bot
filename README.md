@@ -1,7 +1,8 @@
 # vnbypass
 
-Hai công cụ, cùng một API đã reverse từ HAR:
+Ba công cụ, cùng một API đã reverse từ HAR:
 
+- **Telegram Mini App** (`webapp/index.html`) — nút “Bypass link” trong menu bot @Belinhcute_bot. Nhập link trong webview, bấm gửi; bot xử lý và trả kết quả trong chat. Deploy tự động qua GitHub Pages.
 - **userscript** (`userscript/vnbypass.user.js`) — chạy trong trình duyệt của bạn trên vnbypass.com. Captcha bạn tự bấm, script ký và gọi API, tự chạy tiếp khi kết quả vẫn là link rút gọn. Đây là đường chạy được.
 - **bot Telegram** (`bot.py`) — cùng logic nhưng tự động trong camoufox. Turnstile trên IP datacenter của runner quá bấp bênh; workflow đang tắt.
 

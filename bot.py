@@ -24,6 +24,7 @@ from vnbypass.tg import Conflict, Telegram, TelegramError
 log = logging.getLogger("vnbot")
 
 SUPPORTED_URL = "https://vnbypass.com/supported"
+WEBAPP_URL = os.environ.get("WEBAPP_URL", "https://hanhk112023-jpg.github.io/kenhlive-bot/").strip()
 
 # Types the web UI renders but a Telegram chat cannot: coordinate picking and
 # embedded reCAPTCHA widgets. These are skipped, which makes the server issue a
@@ -360,7 +361,11 @@ class App:
     async def _on_message(self, message: dict[str, Any]) -> None:
         chat_id = message["chat"]["id"]
         user_id = message["from"]["id"]
-        text = (message.get("text") or "").strip()
+        # The Telegram Web App submits links with button.sendData(); Telegram
+        # delivers them as a service message with web_app_data, not as text.
+        web_app = message.get("web_app_data")
+        text = (str(web_app.get("data") or "").strip() if isinstance(web_app, dict)
+                else (message.get("text") or "").strip())
 
         if not self._allowed(user_id):
             await self.tg.send_message(chat_id, "Bot này không mở công khai. Gửi /id để lấy id của bạn.")
@@ -819,7 +824,8 @@ async def main() -> int:
         await tg.set_commands(list(COMMANDS))
         await tg.set_short_description(SHORT_DESCRIPTION)
         await tg.set_description(DESCRIPTION)
-        log.info("registered %d commands", len(COMMANDS))
+        await tg.set_chat_menu_button(WEBAPP_URL)
+        log.info("registered %d commands and the web app menu button", len(COMMANDS))
     except TelegramError as exc:
         log.warning("could not register commands: %s", exc)
 
