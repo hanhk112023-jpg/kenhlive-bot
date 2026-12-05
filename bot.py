@@ -203,27 +203,26 @@ class Progress:
 
     def _compose(self) -> str:
         icon, label = STAGES.get(self.stage, ("·", self.stage))
-        suffix = ""
+        detail = ""
         if self.stage == "turnstile" and "waited" in self.detail:
-            suffix = f" · {self.detail['waited']}s"
+            detail = f" ({self.detail['waited']}s)"
         elif self.stage == "poll" and "elapsed" in self.detail:
-            suffix = f" · {self.detail['elapsed']}s"
+            detail = f" ({self.detail['elapsed']}s)"
         elif self.stage == "captcha":
-            suffix = f" · {self.detail.get('kind', '?')}"
+            detail = f" ({self.detail.get('kind', '?')})"
 
         elapsed = int(time.time() - self.started)
-        pace = _pace(elapsed)
+        percent = min(100, round(self.hop / self.max_hops * 100))
+        site = self.chain[0] if self.chain else "—"
         lines = [
-            f"<b>Bypass</b>  {pace} <b>{elapsed}s</b>",
-            f"<i>bước {self.hop}/{self.max_hops} · {html.escape(label)}</i>",
+            f"⚡ <b>BYPASS</b> {_pace(elapsed)} {elapsed}s",
+            f"├ Site: <code>{html.escape(site)}</code>",
+            f"├ Bước: <code>{self.hop}/{self.max_hops}</code> ({percent}%)",
+            f"└ Trạng thái: {icon} {html.escape(label)}{detail}",
         ]
-        if self.chain:
+        if len(self.chain) > 1:
             lines.append("")
-            lines.append(
-                "<code>" + " → ".join(html.escape(h) for h in self.chain) + "</code>"
-            )
-        lines.append("")
-        lines.append(f"{icon} {html.escape(label)}{suffix}")
+            lines.append("<code>" + " → ".join(html.escape(h) for h in self.chain) + "</code>")
         if self.note_text:
             lines.append(f"<i>{html.escape(self.note_text)}</i>")
         return "\n".join(lines)
