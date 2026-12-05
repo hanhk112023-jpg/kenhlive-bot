@@ -1,88 +1,178 @@
-# FC Mobile Telegram Bot (Rust)
+# vnbypass bot
 
-Bot Telegram viết bằng Rust, không dùng lệnh gạch chéo. Người dùng nhắn tự nhiên bằng tiếng Việt hoặc gửi ảnh trực tiếp để trò chuyện với AI, phân tích đội hình và đánh giá cầu thủ **FC Mobile bản Quốc tế (Global)**.
+Bot Telegram chạy trên GitHub Actions, gọi API của vnbypass.com bằng camoufox. Nó kiểm tra link có nằm trong danh sách hỗ trợ trước khi tiêu một lượt giải Turnstile, tự chạy tiếp khi kết quả vẫn là link rút gọn, và hiện trạng thái từng bước ngay trong chat.
 
-## Cách bot hoạt động
+## 1. API vnbypass — bản đồ đầy đủ
 
-- Trò chuyện trực tiếp với AI bằng tiếng Việt tự nhiên cho mọi chủ đề, không cần lệnh `/` (bot tự xoá menu lệnh `/` khi khởi động).
-- Gửi ảnh bất kỳ (ảnh đội hình, ảnh thẻ, ảnh thường, ảnh gửi dạng file, hoặc reply vào ảnh cũ): bot tự tách ảnh lớn thành toàn cảnh + 4 vùng phóng to 2×2 để đọc chính xác từng tên cầu thủ và OVR trước khi phân tích.
-- Trình bày đẹp bằng Telegram HTML (`parse_mode: "HTML"`, có fallback văn bản thuần): tiêu đề in đậm rõ ràng, danh sách gọn gàng, không vỡ bảng trên điện thoại.
-- Tìm & chấm điểm cầu thủ theo vị trí chính/phụ, OVR gốc, PlayStyle cấp 1/2/3, kỹ năng ẩn, sao kỹ thuật/chân yếu, tốc độ, dứt điểm, chuyền, rê bóng, phòng ngự, thể chất, đánh đầu và thể lực (không còn phần mảnh đổi / Garena).
+Ba endpoint. Không có endpoint nào cần `cf_clearance`, không cần cookie phiên, không cần đăng nhập.
 
-Ví dụ nhắn tự nhiên:
+| Method | Path | Trả về |
+|---|---|---|
+| GET | `/api/web/challenge` | `{nonce, ts, token, siteKey}` |
+| POST | `/api/web/bypass` | `202 {status:"pending", jobId, token, poll}` hoặc `{status:"success", result, engine, time, isUrl}` |
+| GET | `/api/web/bypass/job/{jobId}?token={jobToken}` | trạng thái job: `pending` / `success` / `error` / `captcha` |
+| POST | `/api/web/bypass/job/{jobId}/answer?token={jobToken}` | nộp đáp án captcha `{answer}` hoặc bỏ qua `{skip:true}` |
 
-- Trò chuyện, hỏi đáp, dịch thuật hoặc gửi ảnh kèm câu hỏi (hoặc chỉ gửi ảnh).
-- `ST ngon nhất hiện tại`
-- `tìm ST 123+ thiên tốc độ`
-- `so sánh Mbappé với Ronaldo`
-- `Có mã redeem code FC Mobile nào đang dùng được không?`
-- `lưu Ronaldo vào yêu thích`, `danh sách yêu thích`, `bỏ yêu thích Ronaldo`, `so sánh yêu thích`.
-- Gửi link thẻ FCMHub (có thể kèm câu hỏi) để bot nhập thẻ và phân tích ngay.
-- Dưới mỗi câu trả lời có thẻ, bot hiện nút bấm: ⭐ Yêu thích / 🔎 Phân tích.
+### Ký request
 
-## Cấu trúc mã nguồn
+`/api/web/bypass` chỉ nhận request có chữ ký. Thuật toán, đối chiếu byte-for-byte với request trong file HAR:
 
-`src/main.rs` là điểm vào; logic nằm trong các module: `models`, `db` (SQLite), `text` (chuẩn hoá tiếng Việt, log, che bí mật), `format` (Markdown → Telegram HTML), `intent`, `scoring`, `render`, `answer`, `vision` (tách vùng phóng to 2×2), `fcmforum`, `fcmhub`, `renderz`, `tools` + `llm` (AI), `handler`, `telegram`, `http`. Mỗi module có unit test riêng (`cargo test`).
-
-## Cấu hình (biến môi trường)
-
-Xem `.env.example`. Các biến chính:
-
-| Biến | Ý nghĩa |
-| --- | --- |
-| `ADMIN_CHAT_ID` | Chat ID được miễn giới hạn tốc độ (nhắn `chat id của mình` cho bot để lấy). |
-| `AI_VISION_MODEL` | Model riêng cho câu hỏi có ảnh (mặc định dùng `AI_REASONING_MODEL` / `nvidia/nemotron-3.5-super-vl-120b-a12b`). |
-| `AI_MAX_TOKENS` | Giới hạn token trả lời AI (mặc định `8192` để thinking không bị cắt cụt). |
-| `RATE_LIMIT_PER_MIN` | Số tin tối đa mỗi phút mỗi chat (mặc định 10, `0` = tắt, admin được miễn). |
-| `AI_TIMEOUT_SECS` | Timeout gọi AI (mặc định 90s). |
-| `TELEGRAM_API_BASE` | Trỏ tới máy chủ Telegram giả khi kiểm thử (mặc định `https://api.telegram.org`). |
-
-## Độ tin cậy
-
-- Mọi HTTP có timeout; `getUpdates` lỗi thì tự thử lại với backoff 1→60s; một tin gây lỗi không làm sập bot.
-- Token bot/API key được che (`***`) trong mọi log (lỗi `ureq` vốn chứa nguyên URL kèm token).
-- AI lỗi tạm thời được thử lại 1 lần; lỗi liên tiếp 3 lần thì bot dùng AI nội bộ 60 giây (circuit breaker) thay vì bắt người dùng chờ timeout.
-- SQLite dùng một kết nối chung; history chỉ `INSERT` từng dòng, thẻ import được `UPSERT` từng thẻ.
-
-## Chạy thử không cần Telegram
-
-```bash
-cargo run -- --ask "ST ngon nhất hiện tại"
-cargo run -- --ask "so sánh Mbappé với Ronaldo"
-cargo run -- --ask-image /duong/dan/doi-hinh.png "phân tích đội hình này giúp mình"
+```
+envelope   = base64url(JSON.stringify({url, turnstileToken, captchaV3Token}))
+X-Web-Nonce = challenge.nonce
+X-Web-Ts    = challenge.ts            (ms)
+X-Web-Token = challenge.token
+X-Web-Sig   = hex(HMAC-SHA256(key = challenge.token, msg = envelope))
+body        = {"e": envelope}
 ```
 
-## Chạy bot Telegram
+`challenge.token` cấp mới mỗi lần và **dùng một lần**. Gửi lại đúng request cũ lần hai trả về `403 Invalid or expired request session`. Chữ ký sai cũng ra đúng lỗi đó. Vì khoá ký chính là token do server phát, không có secret nào nằm trong JS của trang.
 
-```bash
-TELEGRAM_BOT_TOKEN="token-cua-ban" NVIDIA_API_KEY="api-key-cua-ban" cargo run --release
+Xác nhận: HMAC tính lại từ `token` + `envelope` của request đã bắt trong HAR ra đúng `x-web-sig: cba08b05…86bb`. Code trong `vnbypass/js.py` chạy lại thuật toán này và cho ra đúng chữ ký đó (xem mục 7).
+
+### Cổng chặn, theo đúng thứ tự server kiểm tra
+
+1. **User-Agent.** `python-requests/2.31.0` hoặc UA rỗng → `403 {"message":"Forbidden"}`. UA trình duyệt bất kỳ → qua.
+2. **URL.** Không bắt đầu bằng `http://` / `https://` → `400 Please enter a full URL starting with http:// or https://`. Kiểm tra này xảy ra **trước** Turnstile, nên bot chặn tại máy.
+3. **Phiên ký.** Thiếu header hoặc chữ ký sai → `403 Invalid or expired request session`.
+4. **Cloudflare Turnstile.** Token sai/rỗng → `403 Browser verification failed`.
+5. **Giới hạn tần suất.** Khoảng 10 lần POST / 60 giây / IP → `429 Too many requests. Please wait 1 minute and try again!`.
+
+### Turnstile
+
+- Sitekey: `0x4AAAAAAGCCn75n3dIofX1U`, render explicit vào `#turnstileWidget` trên trang chủ.
+- Server xác thực bằng siteverify; token gắn với phiên TLS sinh ra nó. Không thể chế tạo, không thể replay, không lấy được từ HAR (token trong HAR đã chết).
+- Trang còn gửi kèm reCAPTCHA v3 (`render=6Lf_njguAAAAAC4kR6s2oeD9wDppW8OWb1bAK8EY`, action `bypass`) trong trường `captchaV3Token`. Trang tự gửi chuỗi rỗng khi không lấy được token, nên bot cũng vậy và để server quyết.
+
+## 2. "Vượt Cloudflare" thực chất là gì
+
+Cloudflare ở đây **không** phải một thử thách WAF trên đường API. Kiểm chứng:
+
+- `curl` với UA trình duyệt gọi thẳng `/api/web/challenge` → `200`, không có `cf_clearance`, không có cookie nào.
+- Không có `cf-mitigated`, không có trang "Just a moment".
+- Toàn bộ cookie trong HAR (`pp_*`, `sb_*`, `dom3…`, `vrk…`) là của mạng quảng cáo ProfitOn, không phải Cloudflare, và API không cần chúng.
+
+Cái chặn là **Turnstile do chính ứng dụng gắn**. Nên "vượt Cloudflare" = lấy được một token Turnstile hợp lệ. Cách làm trong repo này: camoufox mở đúng trang, render đúng widget, chờ token, rồi gọi API bằng `fetch()` **từ trong trang** — cookie, origin, referer, TLS session đều là của trình duyệt thật. Không replay header, không giả UA, không dựng lại cookie jar.
+
+Camoufox (Firefox đã vá fingerprint) được chọn vì Turnstile chấm điểm theo fingerprint + IP. Chromium headless mặc định gần như luôn bị đẩy sang challenge tương tác.
+
+Đánh đổi thật: IP datacenter của GitHub Actions vẫn có thể bị Turnstile chấm thấp. Nếu log báo `turnstile produced no token`, gắn `PROXY_URL` residential là cách sửa — không phải sửa code.
+
+## 3. Kiến trúc
+
+```
+bot.py                 vòng long-poll Telegram, hàng đợi, worker một job/lần
+vnbypass/client.py     camoufox + vòng đời job (submit → poll → captcha → answer)
+vnbypass/js.py         JS chạy trong trang: ký HMAC, fetch API, mirror token
+vnbypass/support.py    kiểm tra link có trong danh sách hỗ trợ
+vnbypass/supported.py  90 domain / 32 nền tảng, sinh từ /supported
+vnbypass/tg.py         Bot API client, chỉ stdlib
+tools/refresh_supported.py   sinh lại supported.py
+tools/probe.py         chạy thử một link từ terminal, không cần Telegram
 ```
 
-Có thể đổi model bằng `AI_MODEL` và `AI_REASONING_MODEL`, đổi endpoint bằng `AI_BASE_URL`, đổi file DB bằng `DB_PATH`. Với Nemotron Super VL, `AI_THINKING_MODE=auto` là mặc định: phân tích chữ dùng high, chat thường và ảnh (với 4 vùng phóng to) dùng medium để nhanh và chính xác.
+Một trình duyệt, một trang, một job tại một thời điểm. Turnstile token dùng một lần nên mỗi job nạp lại trang. Vòng nhận update không bao giờ bị chặn bởi job đang chạy: nó chỉ đẩy vào hàng đợi và đánh thức future captcha.
 
-## Test
+### Lệnh tự đăng ký
 
-```bash
-cargo test
+Lúc khởi động bot gọi `setMyCommands` + `setMyDescription`, nên menu lệnh trong Telegram có sẵn, không phải bấm `/` rồi đoán:
+
+| Lệnh | Việc |
+|---|---|
+| `/start`, `/help` | hướng dẫn |
+| `/check <url>` | kiểm tra host có được hỗ trợ, không chạy bypass |
+| `/supported [từ khoá]` | tra danh sách nền tảng |
+| `/status` | hàng đợi, số job, job đang chạy ở bước nào, uptime |
+| `/id` | id Telegram của bạn |
+
+### Chạy tiếp khi kết quả vẫn là link rút gọn
+
+Một link khoá có thể trả về một link khoá khác: link4m → linkvertise → file thật. Bot không dừng ở hop đầu. Sau mỗi kết quả:
+
+1. Kết quả phải là URL (`isUrl`), không phải text dán.
+2. Host của nó phải nằm trong danh sách hỗ trợ (`support.lookup`).
+3. URL đó chưa từng chạy trong job này (chống vòng lặp).
+4. Chưa quá `MAX_CHAIN_HOPS` (mặc định 3).
+
+Đủ bốn điều kiện thì nạp lại trang, giải Turnstile mới, chạy tiếp. Dừng khi kết quả là host lạ, là text, hoặc hết lượt. Mỗi hop là một POST nên nó ăn vào hạn mức ~10/phút.
+
+### Trạng thái trực tiếp
+
+Mỗi job có đúng **một** tin nhắn trạng thái, được sửa tại chỗ qua từng bước — không spam một tin cho mỗi stage:
+
+```
+⏳ Bypass · bước 2/3
+link4m.org → linkvertise.com
+🛡 Cloudflare Turnstile · 12s
 ```
 
-## Chạy 24/7 trên GitHub Actions
+Các bước: `Nạp trang` → `reCAPTCHA v3` → `Cloudflare Turnstile` (đếm giây) → `Gửi yêu cầu` → `Server đang xử lý` (đếm giây) → `Cần captcha` → `Đã nộp đáp án`. Khi xong, chính tin nhắn đó được sửa thành kết quả kèm đường đi `link4m.org → linkvertise.com → mediafire.com`. Sửa tin nhắn bị giới hạn tần suất nên có throttle 2,5 s; lần sửa cuối không bao giờ bị chặn.
 
-Workflow `.github/workflows/bot.yml` chạy bot bằng long polling, có `concurrency` để chỉ một tiến trình bot hoạt động, build release, chạy tối đa khoảng 340 phút mỗi lượt và lịch chạy lại mỗi 30 phút để lượt sau nối tiếp khi lượt trước kết thúc. Cần tạo GitHub Secrets trong repo: `TELEGRAM_BOT_TOKEN`, `NVIDIA_API_KEY`, và tuỳ chọn `ADMIN_CHAT_ID`.
+### Kiểm tra link hỗ trợ
 
-## Chạy 24/7 bằng Docker
+`vnbypass/support.py` so host đã chuẩn hoá (bỏ `www.`, lowercase) với bảng domain, khớp chính xác hoặc khớp hậu tố (`a.b.link4m.org` khớp `link4m.org`). Link lạ không bị từ chối thẳng — bot hỏi trước bằng nút **Vẫn thử**, vì mỗi lần thử tốn một lượt giải Turnstile và server có thể xử lý được cả link ngoài danh sách.
 
-```bash
-cp .env.example .env
-docker compose up -d --build
-docker compose logs -f
+Danh sách sinh từ HTML của `https://vnbypass.com/supported` (90 domain, trang tự ghi "72 domains" — con số của trang đã cũ so với chính markup của nó):
+
+```
+python tools/refresh_supported.py
 ```
 
-## AI tools và nguồn dữ liệu trực tiếp
+## 4. Deploy lên GitHub
 
-Bot tập trung dữ liệu FC Mobile bản Quốc tế (Global), không dùng mảnh đổi hay Garena:
+1. Tạo bot với [@BotFather](https://t.me/BotFather), lấy token.
+2. Đẩy repo này lên GitHub (public hay private đều chạy; xem mục 6 về phút Actions).
+3. **Settings → Secrets and variables → Actions**
+   - Secret `TELEGRAM_BOT_TOKEN`: token vừa lấy.
+   - Secret `PROXY_URL` (tuỳ chọn): `http://user:pass@host:port`. Bỏ trống nếu IP của runner qua được Turnstile.
+   - Variable `ALLOWED_USERS` (tuỳ chọn): danh sách id Telegram, cách nhau dấu phẩy. Bỏ trống = mở cho mọi người. Lấy id bằng lệnh `/id` sau khi bot chạy.
+4. **Actions → vnbypass-bot → Run workflow** để chạy lần đầu. Lần đầu mất thêm ~2 phút tải camoufox 1.3 GB; các lần sau lấy từ cache.
+5. Nhắn link cho bot.
 
-- `get_power_rankings`: đọc trực tiếp bảng xếp hạng thực chiến (`Top 20`, `Top 5 tầm trung`, `Top 5 giá rẻ`) trên các trang công khai được phép của `fcmobileforum.com` (tuân thủ `robots.txt`), ghép với chỉ số chi tiết trong SQLite.
-- `search_live_players`: lấy trực tiếp thẻ mới nhất từ `fcmobileforum.com/players` và RenderZ API (nếu mạng không bị chặn), kết hợp kho thẻ thật đã đồng bộ trong SQLite (`data/bot.sqlite3` / `data/seed_cards.json`).
-- `get_redeem_codes`: đọc danh sách mã quà tặng / redeem code FC Mobile đang hoạt động trực tiếp từ `fcmobileforum.com/fcmobile-redeem-codes`.
-- `search_cards` & `get_card`: tra dữ liệu chi tiết trong SQLite nội bộ (vị trí phụ, OVR gốc, chỉ số, PlayStyle, kỹ năng ẩn).
+Workflow dùng `cron: */15` + `concurrency` (một job chạy, một job chờ). Mỗi job sống tối đa 5h40m rồi thoát; job chờ kế tiếp vào ngay. Không cần PAT, không cần webhook, không cần server.
+
+## 5. Biến môi trường
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `TELEGRAM_BOT_TOKEN` | — | bắt buộc |
+| `ALLOWED_USERS` | trống | id Telegram được phép, cách nhau `,` |
+| `PROXY_URL` | trống | proxy cho camoufox, `http://user:pass@host:port` |
+| `CAMOUFOX_HEADLESS` | `virtual` | `virtual` (Xvfb) / `true` / `false` |
+| `CAMOUFOX_GEOIP` | `0` | `1` = khớp timezone/locale theo IP proxy (cần `camoufox[geoip]`) |
+| `MIN_SUBMIT_INTERVAL` | `6` | giây tối thiểu giữa hai lần submit, toàn cục |
+| `USER_COOLDOWN` | `20` | giây mỗi người phải chờ giữa hai link |
+| `MAX_RUNTIME_MINUTES` | `340` | tự thoát trước khi runner cắt ở 350 phút |
+| `JOB_TIMEOUT_SECONDS` | `720` | chờ tối đa cho một job (trang web chờ 12 phút) |
+| `TURNSTILE_TIMEOUT_SECONDS` | `90` | chờ token Turnstile |
+| `QUEUE_SIZE` | `8` | số job xếp hàng |
+| `MAX_CHAIN_HOPS` | `3` | số lần tự chạy tiếp khi kết quả vẫn là link rút gọn |
+
+## 6. Giới hạn thật
+
+- **Rate limit server**: ~10 POST / 60 giây / IP. Bot xếp hàng một job/lần, giãn cách 6 giây, và khi gặp 429 thì đọc số phút trong message rồi nghỉ đúng bằng đó. Runner GitHub dùng chung dải IP, nên 429 có thể đến sớm hơn dự đoán.
+- **Một job một lúc**: Turnstile token dùng một lần và mỗi job cần một trang mới. Chạy song song nghĩa là nhiều trình duyệt, ~700 MB RAM mỗi cái.
+- **Phút Actions**: repo public = không giới hạn. Repo private = 2000 phút/tháng, mà chạy liên tục tốn ~10.000 phút/tháng — bot sẽ chết giữa tháng. Private thì giảm `MAX_RUNTIME_MINUTES` hoặc dùng runner tự host.
+- **Schedule 60 ngày**: GitHub tắt workflow theo lịch nếu repo không có commit trong 60 ngày. Commit lẻ một lần mỗi tháng, hoặc bật lại tay trong tab Actions.
+- **Captcha trong job**: các loại `text_image`, `grid3x3`, `relational`, `oddoneout`, `iconrush`, `spatial`, `order` được gửi ảnh về chat và nhận đáp án. `countshapes`, `pointclick`, `recaptcha`, `recaptcha_iframe` không hiển thị được trong chat nên bot gửi `skip` để server phát challenge mới; quá 3 lần thì bỏ job.
+
+## 7. Đã kiểm chứng gì, chưa kiểm chứng gì
+
+Chạy được trên máy này:
+
+- Thuật toán ký: JS trong `vnbypass/js.py` chạy dưới Node với `fetch` giả lập, tạo ra đúng `X-Web-Sig` và đúng body của request đã bắt trong HAR.
+- Endpoint: `/api/web/challenge` trả 200 với UA trình duyệt và 403 với UA `python-requests`; chữ ký sai → `Invalid or expired request session`; challenge dùng lại → hết hạn; URL sai → 400; sai Turnstile → `Browser verification failed`; quá tần suất → 429.
+- Toàn bộ tầng Python: kiểm tra hỗ trợ, chuẩn hoá link, format tin nhắn, hàng đợi, cooldown, định tuyến lệnh, future captcha, multipart Telegram, payload `setMyCommands`, và vòng đời job (success / captcha→answer / skip ceiling / 429 / 400 / mất trang khi poll / nạp lại trang mỗi job) — chạy với trang giả.
+- Chuỗi bypass và trạng thái trực tiếp: 1 hop, 2 hop, chạm trần `MAX_CHAIN_HOPS`, chống vòng lặp, dừng khi lỗi, retry sau 429, restart trình duyệt khi lỗi transport, một tin nhắn trạng thái duy nhất, câu chữ từng stage, `/status` hiện job đang chạy — 27 case, tất cả pass.
+
+**Chưa** chạy được: phần camoufox thật. Bản tải về là 1.3 GB nén, giải nén ~3 GB, máy này chỉ còn 400 MB trống nên `camoufox fetch` dừng ở `No space left on device`. Vì vậy đường đi `mở trang → chờ token Turnstile → submit` mới chỉ đúng về mặt giao thức, chưa có lần chạy thật nào xác nhận Turnstile chấp nhận fingerprint của camoufox trên IP của runner. Kiểm tra bằng `tools/probe.py` trên máy còn đĩa, hoặc xem log lần chạy đầu tiên trên Actions.
+
+## 8. Khi log báo lỗi
+
+| Log | Nghĩa | Sửa |
+|---|---|---|
+| `turnstile produced no token in 90s` | widget không render hoặc bị chấm điểm thấp | thêm `PROXY_URL` residential; thử `CAMOUFOX_HEADLESS=false` với `xvfb-run` |
+| `CannotFindXvfb` | thiếu xvfb | `sudo apt-get install -y xvfb` (workflow đã làm) |
+| `429` liên tục | IP bị giới hạn | tăng `MIN_SUBMIT_INTERVAL`, hoặc dùng proxy |
+| `another poller is running` | hai instance cùng token | kiểm tra `concurrency` trong workflow |
+| `browser restart failed` | camoufox chết | job kế tiếp tự dựng lại; xem log trên để biết lý do |

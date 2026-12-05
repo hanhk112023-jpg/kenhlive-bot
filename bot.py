@@ -1,0 +1,741 @@
+#!/usr/bin/env python3
+"""Telegram front end for the vnbypass API.
+
+One browser, one job at a time. The worker holds the page; the update loop only
+enqueues and resolves captcha futures, so a long bypass never blocks incoming
+messages.
+"""
+from __future__ import annotations
+
+import asyncio
+import html
+import logging
+import os
+import signal
+import sys
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+from vnbypass import support
+from vnbypass.client import BypassError, Client, ClientConfig, RateLimited, Result, proxy_from_url
+from vnbypass.supported import DOMAIN_COUNT, PLATFORM_COUNT
+from vnbypass.tg import Conflict, Telegram, TelegramError
+
+log = logging.getLogger("vnbot")
+
+SUPPORTED_URL = "https://vnbypass.com/supported"
+
+# Types the web UI renders but a Telegram chat cannot: coordinate picking and
+# embedded reCAPTCHA widgets. These are skipped, which makes the server issue a
+# fresh challenge.
+UNRENDERABLE = {"countshapes", "pointclick", "recaptcha", "recaptcha_iframe", "audio"}
+GRID_TYPES = {"grid3x3", "relational", "oddoneout", "iconrush", "spatial"}
+
+HELP = (
+    "<b>Vnbypass bot</b>\n\n"
+    "Gửi một link bị khoá (link4m, linkvertise, lootlabs, rekonise…) — bot trả về link đích.\n\n"
+    "<b>Lệnh</b>\n"
+    "/check <code>&lt;url&gt;</code> — chỉ kiểm tra link có được hỗ trợ không\n"
+    "/supported <code>[từ khoá]</code> — danh sách nền tảng hỗ trợ\n"
+    "/status — trạng thái hàng đợi\n"
+    "/id — id Telegram của bạn\n\n"
+    f"Danh sách hiện tại: {PLATFORM_COUNT} nền tảng · {DOMAIN_COUNT} domain.\n"
+    "Link ngoài danh sách vẫn có thể chạy — bot sẽ hỏi trước khi thử.\n"
+    "Nếu kết quả vẫn là một link rút gọn đã biết, bot tự chạy tiếp (tối đa "
+    "3 lượt) cho tới link đích."
+)
+
+COMMANDS: tuple[tuple[str, str], ...] = (
+    ("start", "Bắt đầu"),
+    ("help", "Hướng dẫn sử dụng"),
+    ("check", "Kiểm tra link có được hỗ trợ không"),
+    ("supported", "Danh sách nền tảng hỗ trợ"),
+    ("status", "Trạng thái bot và hàng đợi"),
+    ("id", "Lấy id Telegram của bạn"),
+)
+
+SHORT_DESCRIPTION = "Bypass link rút gọn: link4m, linkvertise, lootlabs, rekonise…"
+DESCRIPTION = (
+    "Gửi một link bị khoá, bot trả về link đích. Bot kiểm tra host có nằm trong danh sách "
+    "hỗ trợ trước khi chạy, và tự chạy tiếp nếu kết quả vẫn là một link rút gọn đã biết."
+)
+
+
+@dataclass(slots=True)
+class Config:
+    token: str
+    allowed: set[int] = field(default_factory=set)
+    proxy: str | None = None
+    headless: Any = "virtual"
+    geoip: bool = False
+    min_interval: float = 6.0
+    user_cooldown: float = 20.0
+    max_runtime: float = 340 * 60
+    job_timeout: float = 720.0
+    turnstile_timeout: float = 90.0
+    queue_size: int = 8
+    max_hops: int = 3
+
+    @classmethod
+    def from_env(cls) -> "Config":
+        token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+        if not token:
+            raise SystemExit("TELEGRAM_BOT_TOKEN is not set")
+
+        raw_allowed = os.environ.get("ALLOWED_USERS", "").replace(" ", "")
+        allowed = {int(part) for part in raw_allowed.split(",") if part.lstrip("-").isdigit()}
+
+        headless_raw = os.environ.get("CAMOUFOX_HEADLESS", "virtual").strip().lower()
+        headless: Any = {"virtual": "virtual", "true": True, "false": False}.get(headless_raw, "virtual")
+
+        return cls(
+            token=token,
+            allowed=allowed,
+            proxy=os.environ.get("PROXY_URL", "").strip() or None,
+            headless=headless,
+            geoip=os.environ.get("CAMOUFOX_GEOIP", "0") == "1",
+            min_interval=float(os.environ.get("MIN_SUBMIT_INTERVAL", "6")),
+            user_cooldown=float(os.environ.get("USER_COOLDOWN", "20")),
+            max_runtime=float(os.environ.get("MAX_RUNTIME_MINUTES", "340")) * 60,
+            job_timeout=float(os.environ.get("JOB_TIMEOUT_SECONDS", "720")),
+            turnstile_timeout=float(os.environ.get("TURNSTILE_TIMEOUT_SECONDS", "90")),
+            queue_size=int(os.environ.get("QUEUE_SIZE", "8")),
+            max_hops=max(1, int(os.environ.get("MAX_CHAIN_HOPS", "3"))),
+        )
+
+
+@dataclass(slots=True)
+class Job:
+    user_id: int
+    chat_id: int
+    url: str
+    enqueued_at: float
+    note: str = ""
+
+
+@dataclass(slots=True)
+class Attempt:
+    """An unsupported link the operator explicitly asked to try anyway."""
+    url: str
+    chat_id: int
+    user_id: int
+
+
+STAGES: dict[str, tuple[str, str]] = {
+    "start": ("⏳", "Chuẩn bị"),
+    "load": ("🌐", "Nạp trang"),
+    "v3": ("🔑", "reCAPTCHA v3"),
+    "turnstile": ("🛡", "Cloudflare Turnstile"),
+    "submit": ("📤", "Gửi yêu cầu"),
+    "queued": ("📥", "Server nhận job"),
+    "poll": ("⚙️", "Server đang xử lý"),
+    "captcha": ("🧩", "Cần captcha"),
+    "answered": ("📨", "Đã nộp đáp án"),
+    "retry": ("🔁", "Thử lại"),
+}
+
+
+class Progress:
+    """One editable status message per job.
+
+    Telegram rate-limits edits per chat, so renders are throttled; the final
+    edit is never throttled and always lands.
+    """
+
+    MIN_GAP = 2.5
+
+    def __init__(self, tg: Telegram, chat_id: int, max_hops: int) -> None:
+        self.tg = tg
+        self.chat_id = chat_id
+        self.max_hops = max_hops
+        self.message_id: int | None = None
+        self.hop = 1
+        self.chain: list[str] = []
+        self.stage = "start"
+        self.detail: dict[str, Any] = {}
+        self.note_text = ""
+        self._last_render = 0.0
+        self._last_text = ""
+        self.started = time.time()
+
+    async def start(self, url: str, note: str = "") -> None:
+        self.chain = [_short_host(url)]
+        self.note_text = note
+        try:
+            sent = await self.tg.send_message(self.chat_id, self._compose())
+            self.message_id = sent.get("message_id")
+            self._last_render = time.time()
+            self._last_text = self._compose()
+        except TelegramError as exc:
+            log.warning("status message failed: %s", exc)
+
+    async def set_hop(self, hop: int, url: str) -> None:
+        self.hop = hop
+        host = _short_host(url)
+        if host and (not self.chain or self.chain[-1] != host):
+            self.chain.append(host)
+        await self._render(force=True)
+
+    async def update(self, stage: str, detail: dict[str, Any]) -> None:
+        self.stage = stage
+        self.detail = detail
+        self.note_text = ""
+        await self._render()
+
+    async def note(self, text: str) -> None:
+        self.note_text = text
+        await self._render(force=True)
+
+    async def finish(self, text: str) -> None:
+        self._last_text = text
+        await self._edit(text)
+
+    def brief(self) -> str:
+        icon, label = STAGES.get(self.stage, ("·", self.stage))
+        host = self.chain[-1] if self.chain else "?"
+        return f"bước {self.hop}/{self.max_hops} · {host} · {label}"
+
+    def _compose(self) -> str:
+        icon, label = STAGES.get(self.stage, ("·", self.stage))
+        suffix = ""
+        if self.stage == "turnstile" and "waited" in self.detail:
+            suffix = f" · {self.detail['waited']}s"
+        elif self.stage == "poll" and "elapsed" in self.detail:
+            suffix = f" · {self.detail['elapsed']}s"
+        elif self.stage == "captcha":
+            suffix = f" · {self.detail.get('kind', '?')}"
+
+        lines = [f"⏳ <b>Bypass</b> · bước {self.hop}/{self.max_hops}"]
+        if self.chain:
+            lines.append("<code>" + " → ".join(html.escape(h) for h in self.chain) + "</code>")
+        lines.append(f"{icon} {label}{suffix}")
+        if self.note_text:
+            lines.append(f"ℹ️ {html.escape(self.note_text)}")
+        return "\n".join(lines)
+
+    async def _render(self, force: bool = False) -> None:
+        now = time.time()
+        if not force and now - self._last_render < self.MIN_GAP:
+            return
+        text = self._compose()
+        if text == self._last_text:
+            return
+        self._last_render = now
+        self._last_text = text
+        await self._edit(text)
+
+    async def _edit(self, text: str) -> None:
+        if self.message_id is None:
+            return
+        try:
+            await self.tg.edit_message(self.chat_id, self.message_id, text)
+        except TelegramError as exc:
+            log.debug("status edit failed: %s", exc)
+
+
+def _short_host(url: str) -> str:
+    return support.host_of(url) or url[:40]
+
+
+class App:
+    def __init__(self, cfg: Config, client: Client, tg: Telegram) -> None:
+        self.cfg = cfg
+        self.client = client
+        self.tg = tg
+        self.queue: asyncio.Queue[Job] = asyncio.Queue(maxsize=cfg.queue_size)
+        self.stop = asyncio.Event()
+        self._pending_captcha: dict[int, asyncio.Future] = {}
+        self._attempts: dict[str, Attempt] = {}
+        self._active: set[int] = set()
+        self._last_submit = 0.0
+        self._last_user: dict[int, float] = {}
+        self._started = time.time()
+        self._jobs_done = 0
+        self._busy = False
+        self._progress: Progress | None = None
+
+    # ------------------------------------------------------------------- runtime
+    async def run(self) -> None:
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            try:
+                asyncio.get_running_loop().add_signal_handler(sig, self.stop.set)
+            except NotImplementedError:
+                pass
+
+        worker = asyncio.create_task(self._worker(), name="worker")
+        log.info("bot up, queue=%d, runtime cap=%.0f min", self.cfg.queue_size, self.cfg.max_runtime / 60)
+        try:
+            await self._updates()
+        finally:
+            self.stop.set()
+            worker.cancel()
+            for future in self._pending_captcha.values():
+                if not future.done():
+                    future.cancel()
+            try:
+                await worker
+            except asyncio.CancelledError:
+                pass
+            await self.client.close()
+            log.info("stopped after %d jobs", self._jobs_done)
+
+    async def _updates(self) -> None:
+        offset = 0
+        while not self.stop.is_set():
+            if time.time() - self._started > self.cfg.max_runtime:
+                log.info("runtime cap reached")
+                return
+            try:
+                updates = await self.tg.get_updates(offset, timeout=50)
+            except Conflict:
+                log.error("another poller is running for this token; backing off")
+                await asyncio.sleep(15)
+                continue
+            except (TelegramError, asyncio.TimeoutError) as exc:
+                log.warning("getUpdates: %s", exc)
+                await asyncio.sleep(5)
+                continue
+
+            for update in updates:
+                offset = max(offset, update["update_id"] + 1)
+                try:
+                    await self._dispatch(update)
+                except Exception:  # noqa: BLE001 - one bad update must not kill the loop
+                    log.exception("update %s failed", update.get("update_id"))
+
+    async def _dispatch(self, update: dict[str, Any]) -> None:
+        if message := update.get("message"):
+            await self._on_message(message)
+        elif callback := update.get("callback_query"):
+            await self._on_callback(callback)
+
+    # ------------------------------------------------------------------- messages
+    async def _on_message(self, message: dict[str, Any]) -> None:
+        chat_id = message["chat"]["id"]
+        user_id = message["from"]["id"]
+        text = (message.get("text") or "").strip()
+
+        if not self._allowed(user_id):
+            await self.tg.send_message(chat_id, "Bot này không mở công khai. Gửi /id để lấy id của bạn.")
+            return
+
+        if not text:
+            await self.tg.send_message(chat_id, "Chỉ nhận link dạng văn bản.")
+            return
+
+        pending = self._pending_captcha.get(user_id)
+        if pending and not pending.done():
+            pending.set_result(text)
+            return
+
+        if text.startswith("/"):
+            await self._on_command(chat_id, user_id, text)
+            return
+
+        await self._submit_link(chat_id, user_id, text)
+
+    async def _on_command(self, chat_id: int, user_id: int, text: str) -> None:
+        command, _, argument = text.partition(" ")
+        command = command.split("@")[0].lower()
+        argument = argument.strip()
+
+        if command in ("/start", "/help"):
+            await self.tg.send_message(chat_id, HELP)
+        elif command == "/id":
+            await self.tg.send_message(chat_id, f"user id: <code>{user_id}</code>\nchat id: <code>{chat_id}</code>")
+        elif command == "/check":
+            if not argument:
+                await self.tg.send_message(chat_id, "Dùng: <code>/check https://link4m.org/go/xxxx</code>")
+                return
+            await self.tg.send_message(chat_id, self._check_text(argument))
+        elif command == "/supported":
+            await self.tg.send_message(chat_id, self._supported_text(argument))
+        elif command == "/status":
+            await self.tg.send_message(chat_id, self._status_text())
+        else:
+            await self.tg.send_message(chat_id, "Không rõ lệnh. /help để xem.")
+
+    async def _on_callback(self, callback: dict[str, Any]) -> None:
+        data = callback.get("data") or ""
+        user_id = callback["from"]["id"]
+        chat_id = callback["message"]["chat"]["id"]
+        await self.tg.answer_callback(callback["id"])
+
+        if not self._allowed(user_id):
+            return
+        if not data.startswith("try:"):
+            return
+
+        attempt = self._attempts.pop(data[4:], None)
+        if not attempt:
+            await self.tg.send_message(chat_id, "Yêu cầu đã hết hạn, gửi lại link.")
+            return
+        await self._enqueue(chat_id, user_id, attempt.url, note="host ngoài danh sách — thử trực tiếp")
+
+    # ---------------------------------------------------------------------- jobs
+    async def _submit_link(self, chat_id: int, user_id: int, raw: str) -> None:
+        url = support.normalize(raw)
+        if not support.valid_url(url):
+            await self.tg.send_message(chat_id, "Link không hợp lệ. Cần dạng <code>https://…</code>")
+            return
+
+        match = support.lookup(url)
+        if match.known:
+            await self._enqueue(chat_id, user_id, url, note=f"{match.platforms[0]} · {match.engine}")
+            return
+
+        key = f"{user_id:x}{int(time.time() * 1000):x}"
+        self._attempts[key] = Attempt(url=url, chat_id=chat_id, user_id=user_id)
+        await self.tg.send_message(
+            chat_id,
+            f"⚠️ <code>{html.escape(match.host or raw)}</code> không có trong danh sách "
+            f"{DOMAIN_COUNT} domain đã công bố.\n"
+            "Server vẫn có thể xử lý. Mỗi lần thử tốn một lượt giải Turnstile nên bot hỏi trước.",
+            reply_markup={
+                "inline_keyboard": [[{"text": "Vẫn thử", "callback_data": f"try:{key}"}]]
+            },
+        )
+
+    async def _enqueue(self, chat_id: int, user_id: int, url: str, note: str = "") -> None:
+        if user_id in self._active:
+            await self.tg.send_message(chat_id, "Bạn còn một link đang chạy. Đợi xong đã.")
+            return
+        cooldown = self.cfg.user_cooldown - (time.time() - self._last_user.get(user_id, 0))
+        if cooldown > 0:
+            await self.tg.send_message(chat_id, f"Chờ thêm {cooldown:.0f}s rồi gửi lại.")
+            return
+        if self.queue.full():
+            await self.tg.send_message(chat_id, "Hàng đợi đầy. Thử lại sau ít phút.")
+            return
+
+        await self.queue.put(
+            Job(user_id=user_id, chat_id=chat_id, url=url, enqueued_at=time.time(), note=note)
+        )
+        position = self.queue.qsize()
+        suffix = f" · {note}" if note else ""
+        # When the worker is idle the job starts at once and the live status
+        # message is the ack; a second "queued" message would just be noise.
+        if position > 1 or self._busy:
+            await self.tg.send_message(chat_id, f"Đã xếp hàng (vị trí {position}){suffix}.")
+
+    async def _worker(self) -> None:
+        while not self.stop.is_set():
+            job = await self.queue.get()
+            self._active.add(job.user_id)
+            try:
+                await self._process(job)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - worker must survive a single job
+                log.exception("job failed")
+                try:
+                    await self.tg.send_message(job.chat_id, "Lỗi nội bộ khi xử lý link này.")
+                except TelegramError:
+                    pass
+            finally:
+                self._active.discard(job.user_id)
+                self._last_user[job.user_id] = time.time()
+                self._jobs_done += 1
+                self.queue.task_done()
+
+    async def _process(self, job: Job) -> None:
+        progress = Progress(self.tg, job.chat_id, self.cfg.max_hops)
+        self._progress = progress
+        self._busy = True
+        await progress.start(job.url, job.note)
+
+        chain: list[tuple[str, Result]] = []
+        visited = {job.url}
+        url = job.url
+        error = ""
+        try:
+            for hop in range(1, self.cfg.max_hops + 1):
+                await progress.set_hop(hop, url)
+                result = await self._run_hop(job, url, progress)
+                if result is None:
+                    error = error or "không có phản hồi từ server"
+                    break
+                chain.append((url, result))
+
+                nxt = self._next_hop(result, visited)
+                if nxt is None:
+                    break
+                log.info("hop %d: %s -> %s", hop, url, nxt)
+                url = nxt
+                visited.add(nxt)
+        finally:
+            self._busy = False
+            self._progress = None
+
+        await progress.finish(self._format_chain(job, chain, error))
+
+    async def _run_hop(self, job: Job, url: str, progress: Progress) -> Result | None:
+        """One bypass attempt, with a single retry after a rate-limit backoff.
+
+        A transport failure comes back as an error Result rather than None so
+        the reason reaches the user instead of dying in the progress message.
+        """
+        for attempt in range(2):
+            await self._throttle()
+            try:
+                return await self.client.bypass(
+                    url,
+                    on_captcha=lambda captcha: self._ask_captcha(job.chat_id, job.user_id, captcha),
+                    on_progress=progress.update,
+                )
+            except RateLimited as exc:
+                if attempt == 0:
+                    log.info("rate limited, sleeping %ss", exc.wait_seconds)
+                    await progress.note(f"server giới hạn tần suất, nghỉ {exc.wait_seconds}s")
+                    await asyncio.sleep(exc.wait_seconds)
+                    await progress.update("retry", {})
+                    continue
+                log.warning("rate limited twice")
+                return Result(status="error", message="server giới hạn tần suất, thử lại sau")
+            except BypassError as exc:
+                log.warning("bypass error: %s", exc)
+                await progress.note(str(exc)[:120])
+                try:
+                    await self.client.restart()
+                except Exception:  # noqa: BLE001
+                    log.exception("browser restart failed")
+                return Result(status="error", message=str(exc))
+        return None
+
+    def _next_hop(self, result: Result, visited: set[str]) -> str | None:
+        """Follow a result that is itself a supported shortener.
+
+        The site chains: link4m can resolve to linkvertise, which resolves to
+        the real file. Stopping at the first hop hands back a link the user
+        still has to unlock by hand.
+        """
+        if result.status != "success" or not result.is_url or not result.result:
+            return None
+        nxt = support.normalize(result.result)
+        if not support.valid_url(nxt) or nxt in visited:
+            return None
+        if not support.lookup(nxt).known:
+            return None
+        return nxt
+
+    async def _throttle(self) -> None:
+        gap = self.cfg.min_interval - (time.time() - self._last_submit)
+        if gap > 0:
+            await asyncio.sleep(gap)
+        self._last_submit = time.time()
+
+    # ------------------------------------------------------------------- captcha
+    async def _ask_captcha(
+        self, chat_id: int, user_id: int, captcha: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        ctype = (captcha.get("type") or "").lower()
+        if ctype in UNRENDERABLE:
+            log.info("skipping captcha type %s", ctype)
+            return None
+
+        question = html.escape(str(captcha.get("question") or "Xác minh"))
+        ttl = int(captcha.get("ttl") or 45)
+        tiles = [t for t in (captcha.get("tiles") or []) if isinstance(t, str)]
+
+        if ctype == "text_image":
+            image = captcha.get("image") or ""
+            if not image:
+                return None
+            try:
+                await self.tg.send_photo(chat_id, image, caption=f"🔐 {question}\nNhập nội dung trong ảnh.")
+            except TelegramError as exc:
+                log.warning("captcha photo failed: %s", exc)
+                return None
+            hint = "Nhập chữ trong ảnh (hoặc /skip)."
+        elif ctype in GRID_TYPES and tiles:
+            try:
+                await self.tg.send_album(
+                    chat_id, tiles,
+                    caption=f"🔐 {question}\nTrả lời bằng số thứ tự ảnh, cách nhau dấu cách (ví dụ: 1 4 7).",
+                )
+            except TelegramError as exc:
+                log.warning("captcha album failed: %s", exc)
+                return None
+            hint = "Gửi số thứ tự ảnh (1-based), hoặc /skip."
+        elif ctype == "order" and tiles:
+            try:
+                await self.tg.send_album(
+                    chat_id, tiles,
+                    caption=f"🔐 {question}\nGửi thứ tự đúng của các ảnh, ví dụ: 3 1 2.",
+                )
+            except TelegramError as exc:
+                log.warning("captcha album failed: %s", exc)
+                return None
+            hint = "Gửi thứ tự các ảnh (1-based), hoặc /skip."
+        else:
+            log.info("captcha type %s not renderable here", ctype)
+            return None
+
+        await self.tg.send_message(chat_id, f"{hint}\nHết hạn sau {ttl}s — quá giờ server tự phát challenge mới.")
+
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future = loop.create_future()
+        # Keyed by user, not chat: a group chat and the DM are different ids but
+        # the reply has to land on the future that is actually being awaited.
+        self._pending_captcha[user_id] = future
+        try:
+            answer = await asyncio.wait_for(future, timeout=max(60.0, ttl + 45.0))
+        except asyncio.TimeoutError:
+            await self.tg.send_message(chat_id, "Hết giờ chờ captcha, bỏ qua lượt này.")
+            return None
+        finally:
+            self._pending_captcha.pop(user_id, None)
+
+        text = str(answer).strip()
+        if not text or text.lower() in ("/skip", "skip", "-"):
+            return None
+
+        if ctype == "text_image":
+            return {"answer": {"text": text[:60]}}
+
+        numbers = [int(part) for part in text.replace(",", " ").split() if part.isdigit()]
+        if not numbers:
+            await self.tg.send_message(chat_id, "Không đọc được số. Bỏ qua captcha này.")
+            return None
+        if any(n < 1 or n > len(tiles) for n in numbers):
+            await self.tg.send_message(chat_id, f"Số phải trong khoảng 1..{len(tiles)}. Bỏ qua.")
+            return None
+        if ctype == "order":
+            return {"answer": [n - 1 for n in numbers]}
+        return {"answer": sorted(n - 1 for n in numbers)}
+
+    # ------------------------------------------------------------------ rendering
+    def _format_chain(self, job: Job, chain: list[tuple[str, Result]], error: str) -> str:
+        if not chain:
+            return "❌ Không xong.\n" + html.escape(error or "lỗi không xác định")
+        if len(chain) == 1:
+            return self._format_result(job, chain[0][1])
+
+        last = chain[-1][1]
+        hosts: list[str] = []
+        for url, _ in chain:
+            host = _short_host(url)
+            if not hosts or hosts[-1] != host:
+                hosts.append(host)
+        if last.status == "success" and last.result:
+            host = _short_host(last.result)
+            if not hosts or hosts[-1] != host:
+                hosts.append(host)
+        route = " → ".join(html.escape(host) for host in hosts)
+        if last.status == "success" and last.result:
+            head = f"✅ <b>Xong</b> · {html.escape(last.elapsed)}s · {len(chain)} lượt"
+            if last.engine:
+                head += f" · <code>{html.escape(last.engine)}</code>"
+            if last.captcha_rounds:
+                head += f" · captcha {last.captcha_rounds}"
+            return f"{head}\n<code>{route}</code>\n\n<pre>{html.escape(last.result)}</pre>"
+
+        message = last.message or "link này chưa được hỗ trợ."
+        text = f"❌ <b>Không bypass được</b>\n{html.escape(message)}"
+        text += f"\n<code>{route}</code>"
+        if last.supported_url:
+            text += f'\n\n<a href="{html.escape(last.supported_url)}">Danh sách hỗ trợ</a>'
+        return text
+
+    def _format_result(self, job: Job, result: Result) -> str:
+        if result.status == "success" and result.result:
+            kind = "link" if result.is_url else "văn bản"
+            body = html.escape(result.result)
+            head = f"✅ <b>Xong</b> · {html.escape(result.elapsed)}s"
+            if result.engine:
+                head += f" · engine <code>{html.escape(result.engine)}</code>"
+            if result.captcha_rounds:
+                head += f" · captcha {result.captcha_rounds}"
+            return f"{head}\n\n<pre>{body}</pre>"
+
+        message = result.message or "link này chưa được hỗ trợ."
+        text = f"❌ <b>Không bypass được</b>\n{html.escape(message)}"
+        if result.supported_url:
+            text += f'\n\n<a href="{html.escape(result.supported_url)}">Danh sách hỗ trợ</a>'
+        text += f"\n\n<i>{html.escape(job.url)}</i>"
+        return text
+
+    def _check_text(self, raw: str) -> str:
+        url = support.normalize(raw)
+        if not support.valid_url(url):
+            return "Link không hợp lệ. Cần dạng <code>https://…</code>"
+        match = support.lookup(url)
+        if not match.known:
+            return (
+                f"❌ <code>{html.escape(match.host or raw)}</code> không có trong danh sách.\n"
+                f"Vẫn có thể chạy — gửi link để thử.\n{SUPPORTED_URL}"
+            )
+        names = ", ".join(match.platforms)
+        return (
+            f"✅ <code>{html.escape(match.host)}</code> được hỗ trợ\n"
+            f"Nền tảng: <b>{html.escape(names)}</b>\n"
+            f"Nhóm: {html.escape(match.engine)}"
+        )
+
+    def _supported_text(self, query: str) -> str:
+        rows = support.search(query, limit=25)
+        if not rows:
+            return f"Không có mục nào khớp <code>{html.escape(query)}</code>.\n{SUPPORTED_URL}"
+        lines = [f"<b>{PLATFORM_COUNT} nền tảng · {DOMAIN_COUNT} domain</b>"]
+        if query:
+            lines.append(f"lọc theo: <code>{html.escape(query)}</code>")
+        for platform, domain, family in rows:
+            lines.append(f"· <b>{html.escape(platform)}</b> — <code>{html.escape(domain)}</code>")
+        if len(rows) == 25:
+            lines.append("… thu hẹp bằng từ khoá.")
+        return "\n".join(lines)
+
+    def _status_text(self) -> str:
+        uptime = int(time.time() - self._started)
+        lines = [
+            f"queue: {self.queue.qsize()}/{self.cfg.queue_size}",
+            f"đang chạy: {len(self._active)}",
+            f"đã xong: {self._jobs_done}",
+            f"uptime: {uptime // 3600}h{(uptime % 3600) // 60:02d}m",
+        ]
+        if self._progress is not None:
+            elapsed = int(time.time() - self._progress.started)
+            lines.append(f"job hiện tại: {self._progress.brief()} · {elapsed}s")
+        return "\n".join(lines)
+
+    def _allowed(self, user_id: int) -> bool:
+        return not self.cfg.allowed or user_id in self.cfg.allowed
+
+
+async def main() -> int:
+    logging.basicConfig(
+        level=os.environ.get("LOG_LEVEL", "INFO").upper(),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    cfg = Config.from_env()
+    client_config = ClientConfig(
+        headless=cfg.headless,
+        proxy=proxy_from_url(cfg.proxy) if cfg.proxy else None,
+        geoip=cfg.geoip,
+        turnstile_timeout=cfg.turnstile_timeout,
+        job_timeout=cfg.job_timeout,
+    )
+    client = Client(client_config)
+    tg = Telegram(cfg.token)
+
+    try:
+        await tg.set_commands(list(COMMANDS))
+        await tg.set_short_description(SHORT_DESCRIPTION)
+        await tg.set_description(DESCRIPTION)
+        log.info("registered %d commands", len(COMMANDS))
+    except TelegramError as exc:
+        log.warning("could not register commands: %s", exc)
+
+    log.info("launching browser (headless=%s, proxy=%s)", cfg.headless, "yes" if cfg.proxy else "no")
+    await client.start()
+    app = App(cfg, client, tg)
+    await app.run()
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(asyncio.run(main()))
+    except KeyboardInterrupt:
+        sys.exit(130)

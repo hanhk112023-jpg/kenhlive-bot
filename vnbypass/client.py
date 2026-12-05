@@ -1,0 +1,379 @@
+"""Camoufox-backed vnbypass client.
+
+Why a browser at all: every POST to /api/web/bypass is gated by a Cloudflare
+Turnstile token that the server checks with siteverify. The token is minted by
+the widget on https://vnbypass.com/ and is bound to the TLS session that
+produced it, so it cannot be fabricated, replayed, or lifted from a HAR. A real
+browser on the real page is the shortest path to a token that passes.
+
+The API calls themselves are made *from inside the page* with fetch(), so
+cookies, origin, and referer are whatever the browser already has. Python only
+drives the page and reads results.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import urllib.parse
+from dataclasses import dataclass, field
+from typing import Any, Awaitable, Callable, Optional
+
+from camoufox.async_api import AsyncCamoufox
+
+from . import js
+
+log = logging.getLogger(__name__)
+
+BASE = "https://vnbypass.com"
+CHALLENGE_FRAME = 'iframe[src*="challenges.cloudflare.com"]'
+
+
+class BypassError(RuntimeError):
+    """Transport, browser, or protocol failure - not an API verdict."""
+
+
+class RateLimited(BypassError):
+    def __init__(self, wait_seconds: int, message: str) -> None:
+        super().__init__(message)
+        self.wait_seconds = wait_seconds
+
+
+@dataclass(slots=True)
+class Result:
+    status: str                      # success | error
+    result: str = ""
+    message: str = ""
+    elapsed: str = "0.00"
+    supported_url: str = ""
+    engine: str = ""
+    is_url: bool = True
+    captcha_rounds: int = 0
+    captcha_skipped: int = 0
+
+
+CaptchaHandler = Callable[[dict[str, Any]], Awaitable[Optional[dict[str, Any]]]]
+# stage name -> detail dict; must never break a job, so failures are swallowed
+ProgressHandler = Callable[[str, dict[str, Any]], Awaitable[None]]
+
+
+@dataclass(slots=True)
+class ClientConfig:
+    headless: Any = "virtual"        # "virtual" | True | False
+    humanize: Any = True
+    locale: str = "vi-VN"
+    os_list: list[str] = field(default_factory=lambda: ["windows", "macos", "linux"])
+    proxy: Optional[dict[str, str]] = None
+    geoip: bool = False
+    turnstile_timeout: float = 90.0
+    job_timeout: float = 720.0
+    poll_floor: float = 3.0
+
+
+class Client:
+    def __init__(self, config: ClientConfig | None = None) -> None:
+        self.cfg = config or ClientConfig()
+        self._cm: AsyncCamoufox | None = None
+        self._browser: Any = None
+        self._page: Any = None
+
+    # ---------------------------------------------------------------- lifecycle
+    async def start(self) -> None:
+        options: dict[str, Any] = {
+            "headless": self.cfg.headless,
+            "humanize": self.cfg.humanize,
+            "locale": self.cfg.locale,
+            "os": self.cfg.os_list,
+            # The Turnstile checkbox lives in a cross-origin iframe; without this
+            # the click is refused by COOP and the widget can never be satisfied.
+            "disable_coop": True,
+            "enable_cache": True,
+        }
+        if self.cfg.proxy:
+            options["proxy"] = self.cfg.proxy
+            if self.cfg.geoip:
+                options["geoip"] = True
+
+        self._cm = AsyncCamoufox(**options)
+        self._browser = await self._cm.__aenter__()
+        page = await self._browser.new_page()
+        await page.add_init_script(js.TURNSTILE_MIRROR)
+        page.set_default_timeout(30_000)
+        page.set_default_navigation_timeout(45_000)
+        self._page = page
+        await self._load()
+        log.info("browser ready")
+
+    async def close(self) -> None:
+        page, self._page = self._page, None
+        if page is not None:
+            try:
+                await page.close()
+            except Exception:  # noqa: BLE001 - teardown must not mask the exit path
+                pass
+        cm, self._cm = self._cm, None
+        self._browser = None
+        if cm is not None:
+            try:
+                await cm.__aexit__(None, None, None)
+            except Exception:  # noqa: BLE001
+                pass
+
+    async def restart(self) -> None:
+        await self.close()
+        await self.start()
+
+    async def __aenter__(self) -> "Client":
+        await self.start()
+        return self
+
+    async def __aexit__(self, *exc: Any) -> None:
+        await self.close()
+
+    # ------------------------------------------------------------------ internals
+    async def _load(self) -> None:
+        if self._page is None:
+            raise BypassError("browser page is not open")
+        for attempt in range(3):
+            try:
+                await self._page.goto(BASE, wait_until="domcontentloaded")
+                return
+            except Exception as exc:  # noqa: BLE001 - retry a dead navigation
+                log.warning("goto failed (%s/3): %s", attempt + 1, exc)
+                await asyncio.sleep(2 + attempt * 2)
+        raise BypassError("could not load vnbypass.com")
+
+    async def _click_checkbox(self) -> None:
+        """Best effort: click the Turnstile checkbox when it renders interactive."""
+        if self._page is None:
+            return
+        try:
+            await self._page.frame_locator(CHALLENGE_FRAME).locator("body").click(
+                position={"x": 30, "y": 30}, timeout=4000
+            )
+            log.info("clicked turnstile checkbox")
+        except Exception:  # noqa: BLE001 - widget may already be past this stage
+            pass
+
+    async def _turnstile_token(self, on_progress: ProgressHandler | None = None) -> str:
+        """Wait for the widget to hand the page a token."""
+        assert self._page is not None
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.cfg.turnstile_timeout
+        started = loop.time()
+        clicked = 0
+        tick = 0
+        while loop.time() < deadline:
+            token = await self._page.get_attribute("html", "data-ts-token") or ""
+            if token:
+                return token
+            if not token:
+                try:
+                    token = await self._page.evaluate(js.TURNSTILE_INPUT) or ""
+                except Exception:  # noqa: BLE001
+                    token = ""
+                if token:
+                    return token
+            waited = loop.time() - started
+            if waited // 5 > tick:
+                tick = int(waited // 5)
+                await _emit(on_progress, "turnstile", waited=int(waited))
+            if waited > 20 * (clicked + 1) and clicked < 2:
+                clicked += 1
+                await self._click_checkbox()
+            await asyncio.sleep(1.0)
+
+        state = {}
+        try:
+            state = await self._page.evaluate(js.STATE) or {}
+        except Exception:  # noqa: BLE001
+            pass
+        raise BypassError(f"turnstile produced no token in {self.cfg.turnstile_timeout:.0f}s: {state}")
+
+    async def _v3_token(self) -> str:
+        """reCAPTCHA v3 token. Optional for the server; empty when unavailable."""
+        assert self._page is not None
+        try:
+            await self._page.evaluate(js.V3_TOKEN)
+        except Exception as exc:  # noqa: BLE001
+            log.info("v3 injection failed: %s", exc)
+            return ""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 12
+        while loop.time() < deadline:
+            token = await self._page.get_attribute("html", "data-v3-token")
+            if token:
+                return token
+            await asyncio.sleep(0.5)
+        return ""
+
+    # ---------------------------------------------------------------------- flow
+    async def bypass(
+        self,
+        url: str,
+        on_captcha: CaptchaHandler | None = None,
+        on_progress: ProgressHandler | None = None,
+    ) -> Result:
+        assert self._page is not None
+        # A Turnstile token is single-use: reload to get a fresh widget state.
+        await _emit(on_progress, "load")
+        await self._load()
+
+        await _emit(on_progress, "v3")
+        v3 = await self._v3_token()
+        turnstile = await self._turnstile_token(on_progress)
+        log.info("tokens: turnstile=%d chars, v3=%d chars", len(turnstile), len(v3))
+
+        await _emit(on_progress, "submit")
+        submitted = await self._page.evaluate(
+            js.SUBMIT,
+            {"url": url, "turnstileToken": turnstile, "captchaV3Token": v3},
+        )
+        data = (submitted or {}).get("data") or {}
+        http = (submitted or {}).get("http", 0)
+
+        if http == 429:
+            wait = _wait_seconds(data.get("message", ""))
+            raise RateLimited(wait, data.get("message") or "rate limited")
+        if http == 400:
+            return Result(status="error", message=data.get("message") or "URL rejected", elapsed="0.00")
+
+        if data.get("status") == "success" and data.get("result"):
+            return _from_payload(data)
+
+        job_id, job_token = data.get("jobId"), data.get("token")
+        if http != 202 or not job_id or not job_token:
+            return Result(
+                status="error",
+                message=data.get("message") or f"submission refused (HTTP {http})",
+                elapsed=data.get("time", "0.00"),
+                supported_url=data.get("supportedUrl", ""),
+            )
+
+        poll = max(self.cfg.poll_floor, float(data.get("poll", 4000)) / 1000.0)
+        await _emit(on_progress, "queued", poll=poll)
+        return await self._await_job(job_id, job_token, poll, on_captcha, on_progress)
+
+    async def _await_job(
+        self,
+        job_id: str,
+        job_token: str,
+        poll: float,
+        on_captcha: CaptchaHandler | None,
+        on_progress: ProgressHandler | None = None,
+    ) -> Result:
+        assert self._page is not None
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.cfg.job_timeout
+        failures = 0
+        rounds = 0
+        skipped = 0
+
+        while loop.time() < deadline:
+            await asyncio.sleep(poll)
+            try:
+                response = await self._page.evaluate(js.POLL, {"jobId": job_id, "token": job_token})
+            except Exception as exc:  # noqa: BLE001 - page may have navigated or died
+                failures += 1
+                log.warning("poll failed (%d/10): %s", failures, exc)
+                if failures >= 10:
+                    raise BypassError("lost the page while polling the job")
+                continue
+            failures = 0
+
+            payload = (response or {}).get("data") or {}
+            status = payload.get("status")
+            await _emit(on_progress, "poll", elapsed=int(loop.time() - deadline + self.cfg.job_timeout))
+
+            if status == "success" and payload.get("result"):
+                result = _from_payload(payload)
+                result.captcha_rounds = rounds
+                result.captcha_skipped = skipped
+                return result
+
+            if status == "error":
+                result = _from_payload(payload)
+                result.captcha_rounds = rounds
+                result.captcha_skipped = skipped
+                return result
+
+            if status == "captcha":
+                captcha = payload.get("captcha") or {}
+                rounds += 1
+                await _emit(on_progress, "captcha", kind=captcha.get("type", "?"))
+                body = await self._answer_captcha(captcha, on_captcha)
+                if body is None:
+                    skipped += 1
+                    body = {"skip": True}
+                if skipped >= 3 and body == {"skip": True}:
+                    return Result(
+                        status="error",
+                        message="Server kept asking for a captcha this bot cannot render.",
+                        captcha_rounds=rounds,
+                        captcha_skipped=skipped,
+                    )
+                try:
+                    await self._page.evaluate(
+                        js.ANSWER, {"jobId": job_id, "token": job_token, "body": body}
+                    )
+                    await _emit(on_progress, "answered", skip=body == {"skip": True})
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("answer submission failed: %s", exc)
+
+        raise BypassError(f"job {job_id} did not finish in {self.cfg.job_timeout:.0f}s")
+
+    async def _answer_captcha(
+        self, captcha: dict[str, Any], on_captcha: CaptchaHandler | None
+    ) -> dict[str, Any] | None:
+        if on_captcha is None:
+            return None
+        try:
+            return await on_captcha(captcha)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - a bad answer is not fatal, skip instead
+            log.warning("captcha handler failed: %s", exc)
+            return None
+
+
+async def _emit(handler: ProgressHandler | None, stage: str, **detail: Any) -> None:
+    if handler is None:
+        return
+    try:
+        await handler(stage, detail)
+    except Exception as exc:  # noqa: BLE001 - reporting must never kill the job
+        log.debug("progress handler failed: %s", exc)
+
+
+def _from_payload(payload: dict[str, Any]) -> Result:
+    return Result(
+        status=payload.get("status", "error"),
+        result=payload.get("result", "") or "",
+        message=payload.get("message", "") or "",
+        elapsed=payload.get("time", "0.00") or "0.00",
+        supported_url=payload.get("supportedUrl", "") or "",
+        engine=payload.get("engine", "") or "",
+        is_url=bool(payload.get("isUrl", True)),
+    )
+
+
+def _wait_seconds(message: str) -> int:
+    """'Too many requests. Please wait 1 minute and try again!' -> 60"""
+    digits = "".join(ch if ch.isdigit() else " " for ch in message).split()
+    minutes = int(digits[0]) if digits else 1
+    return max(30, min(600, minutes * 60))
+
+
+def proxy_from_url(raw: str) -> dict[str, str]:
+    """http://user:pass@host:port -> playwright proxy dict."""
+    parts = urllib.parse.urlsplit(raw if "://" in raw else f"http://{raw}")
+    if not parts.hostname:
+        raise ValueError(f"bad proxy URL: {raw!r}")
+    server = f"{parts.scheme or 'http'}://{parts.hostname}"
+    if parts.port:
+        server += f":{parts.port}"
+    proxy = {"server": server}
+    if parts.username:
+        proxy["username"] = urllib.parse.unquote(parts.username)
+    if parts.password:
+        proxy["password"] = urllib.parse.unquote(parts.password)
+    return proxy

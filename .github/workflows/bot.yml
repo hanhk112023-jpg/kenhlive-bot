@@ -1,75 +1,59 @@
-name: Telegram Bot 24/7
+name: vnbypass-bot
 
+# Cron every 15 minutes plus a 5h50m job means a fresh run is always queued
+# behind the running one: the concurrency group keeps exactly one active and
+# one pending, so the bot is effectively always up without a PAT or webhook.
 on:
-  workflow_dispatch:
   schedule:
-    - cron: "*/30 * * * *"
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: vnbypass-bot
+  cancel-in-progress: false
 
 permissions:
   contents: read
 
-concurrency:
-  group: kenhlive-bot-telegram
-  cancel-in-progress: false
-
 jobs:
-  bot:
+  run:
     runs-on: ubuntu-latest
-    timeout-minutes: 355
+    timeout-minutes: 350
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
 
-      - name: Cache Cargo
+      - name: Cache camoufox build
+        id: camoufox-cache
         uses: actions/cache@v4
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-
+          path: ~/.cache/camoufox
+          key: camoufox-${{ runner.os }}-${{ hashFiles('requirements.txt') }}
 
-      - name: Restore bot state
-        uses: actions/cache/restore@v4
-        with:
-          path: data/bot.sqlite3
-          key: bot-sqlite-${{ github.run_id }}
-          restore-keys: |
-            bot-sqlite-
+      - name: Install python deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
 
-      - name: Build bot
-        run: cargo build --release --locked
+      - name: Install system deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb
+          sudo env "PATH=$PATH" python -m playwright install-deps firefox
+
+      - name: Fetch camoufox build
+        if: steps.camoufox-cache.outputs.cache-hit != 'true'
+        run: python -m camoufox fetch
 
       - name: Run bot
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
-          ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
-          AI_THINKING_MODE: auto
-          DB_PATH: data/bot.sqlite3
-        run: |
-          if [ -z "$TELEGRAM_BOT_TOKEN" ]; then
-            echo "::error::Thiếu secret TELEGRAM_BOT_TOKEN (Settings → Secrets and variables → Actions)"
-            exit 1
-          fi
-          # Hết giờ (exit 124) là bình thường: lượt cron kế tiếp sẽ nối tiếp.
-          # Mọi mã thoát khác (crash, token sai...) được báo rõ thay vì bị nuốt bằng `|| true`.
-          code=0
-          timeout --signal=TERM 20400s ./target/release/fcmhub-telegram-rust || code=$?
-          echo "Bot thoát với mã $code"
-          if [ "$code" -ne 0 ] && [ "$code" -ne 124 ] && [ "$code" -ne 143 ]; then
-            echo "::error::Bot dừng bất thường (mã $code)"
-            exit "$code"
-          fi
-
-      - name: Save bot state
-        if: always()
-        uses: actions/cache/save@v4
-        with:
-          path: data/bot.sqlite3
-          key: bot-sqlite-${{ github.run_id }}
+          ALLOWED_USERS: ${{ vars.ALLOWED_USERS }}
+          PROXY_URL: ${{ secrets.PROXY_URL }}
+          CAMOUFOX_HEADLESS: virtual
+          MAX_RUNTIME_MINUTES: "340"
+          LOG_LEVEL: INFO
+        run: python bot.py
