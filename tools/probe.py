@@ -110,8 +110,8 @@ async def diagnose_backend(backend: str) -> bool:
             os_list=os.environ.get("CAMOUFOX_OS", "").strip().lower() or None,
             turnstile_timeout=45,
             block_webgl=os.environ.get("CAMOUFOX_BLOCK_WEBGL", "0") == "1",
-            webgl_mode=os.environ.get("CAMOUFOX_WEBGL_MODE", "software").strip() or "software",
-            prefs_profile=os.environ.get("CAMOUFOX_PREFS", "current").strip() or "current",
+            webgl_mode=os.environ.get("CAMOUFOX_WEBGL_MODE", "accel").strip() or "accel",
+            prefs_profile=os.environ.get("CAMOUFOX_PREFS", "legacy").strip() or "legacy",
             render_mode=os.environ.get("CAMOUFOX_RENDER", "own").strip() or "own",
             close_popunders=os.environ.get("VN_CLOSE_POPUNDERS", "1") == "1",
         )
@@ -197,6 +197,14 @@ async def main(argv: list[str]) -> int:
         headless=os.environ.get("CAMOUFOX_HEADLESS", "virtual"),
         proxy=proxy_from_url(proxy) if proxy else None,
         geoip=os.environ.get("CAMOUFOX_GEOIP", "0") == "1",
+        # The same settings the diagnose path uses. They differ from the
+        # dataclass defaults, and a bypass run with the defaults produced no
+        # token at all while the diagnose run of the same commit did.
+        os_list=os.environ.get("CAMOUFOX_OS", "").strip().lower() or None,
+        webgl_mode=os.environ.get("CAMOUFOX_WEBGL_MODE", "accel").strip() or "accel",
+        prefs_profile=os.environ.get("CAMOUFOX_PREFS", "legacy").strip() or "legacy",
+        render_mode=os.environ.get("CAMOUFOX_RENDER", "own").strip() or "own",
+        close_popunders=os.environ.get("VN_CLOSE_POPUNDERS", "1") == "1",
     )
     client = Client(config)
     await client.start()

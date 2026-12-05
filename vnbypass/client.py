@@ -172,8 +172,8 @@ class ClientConfig:
     # with Turnstile error 600010, firefox never finishes the challenge.
     backend: str = "camoufox"        # camoufox | chromium | firefox
     block_webgl: bool = False
-    webgl_mode: str = "software"
-    prefs_profile: str = "current"
+    webgl_mode: str = "accel"
+    prefs_profile: str = "legacy"
     render_mode: str = "own"
     close_popunders: bool = True
     headless: Any = "virtual"        # "virtual" | True | False

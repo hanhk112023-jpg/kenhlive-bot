@@ -72,8 +72,8 @@ class Config:
     backend: str = "camoufox"
     os_list: str | None = None
     block_webgl: bool = False
-    webgl_mode: str = "software"
-    prefs_profile: str = "current"
+    webgl_mode: str = "accel"
+    prefs_profile: str = "legacy"
     render_mode: str = "own"
     close_popunders: bool = True
     geoip: bool = False
@@ -105,8 +105,8 @@ class Config:
             backend=os.environ.get("BROWSER_BACKEND", "camoufox").strip().lower(),
             os_list=os.environ.get("CAMOUFOX_OS", "").strip().lower() or None,
             block_webgl=os.environ.get("CAMOUFOX_BLOCK_WEBGL", "0") == "1",
-            webgl_mode=os.environ.get("CAMOUFOX_WEBGL_MODE", "software").strip() or "software",
-            prefs_profile=os.environ.get("CAMOUFOX_PREFS", "current").strip() or "current",
+            webgl_mode=os.environ.get("CAMOUFOX_WEBGL_MODE", "accel").strip() or "accel",
+            prefs_profile=os.environ.get("CAMOUFOX_PREFS", "legacy").strip() or "legacy",
             render_mode=os.environ.get("CAMOUFOX_RENDER", "own").strip() or "own",
             close_popunders=os.environ.get("VN_CLOSE_POPUNDERS", "1") == "1",
             geoip=os.environ.get("CAMOUFOX_GEOIP", "0") == "1",
