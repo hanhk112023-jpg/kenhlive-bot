@@ -39,6 +39,11 @@ jobs:
           python -m playwright install firefox chromium
 
       - name: Fetch camoufox build
+        if: hashFiles('requirements.txt') != ''
+        env:
+          # Unauthenticated GitHub API is 60 requests/hour per IP and runner IPs
+          # are shared; camoufox fetch then dies with "rate limit exceeded".
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python -m camoufox fetch
 
       - name: Diagnose

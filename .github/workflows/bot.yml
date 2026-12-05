@@ -46,6 +46,10 @@ jobs:
 
       - name: Fetch camoufox build
         if: steps.camoufox-cache.outputs.cache-hit != 'true'
+        env:
+          # Unauthenticated GitHub API is 60 requests/hour per IP and runner IPs
+          # are shared; camoufox fetch then dies with "rate limit exceeded".
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python -m camoufox fetch
 
       - name: Run bot
