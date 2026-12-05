@@ -56,6 +56,23 @@ def direct_fetch(url: str) -> str:
         return f"FAILED {type(exc).__name__}: {exc}"
 
 
+RESPONSES: list[str] = []
+
+
+def _log_response(response: object) -> None:
+    """Record the HTTP status of every Cloudflare challenge response."""
+    url = getattr(response, "url", "") or ""
+    if "cloudflare" not in url and "turnstile" not in url:
+        return
+    status = getattr(response, "status", "?")
+    try:
+        ctype = (response.headers or {}).get("content-type", "")
+    except Exception:  # noqa: BLE001
+        ctype = ""
+    RESPONSES.append(f"{status} {ctype[:28]} {url[:110]}")
+    del RESPONSES[:-12]
+
+
 async def diagnose_backend(backend: str) -> bool:
     """One backend, full instrumentation. Returns whether a token arrived."""
     print(f"\n{'=' * 70}\nbackend: {backend}")
@@ -77,8 +94,9 @@ async def diagnose_backend(backend: str) -> bool:
         return False
 
     page = client._page
-    page.on("console", lambda m: console.append(f"{m.type}: {m.text}"[:400]))
-    page.on("pageerror", lambda e: errors.append(str(e)[:160]))
+    page.on("console", lambda m: console.append(f"{m.type}: {m.text}"))
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.on("response", _log_response)
 
     ok = False
     try:
@@ -114,8 +132,9 @@ async def diagnose_backend(backend: str) -> bool:
         print(f"frameTtl: {probe['frameTitles']}")
         print(f"scripts : {probe['scriptTags'][:8]}")
         print(f"tsKeys  : {probe['apiJs']}")
-        print(f"console : {console[-6:] or 'none'}")
-        print(f"errors  : {errors[-4:] or 'none'}")
+        print(f"console : {console[-4:] or 'none'}")
+        print(f"errors  : {errors[-3:] or 'none'}")
+        print(f"cfResp  : {RESPONSES[-10:] or 'none'}")
         print(f"blocked : {client._blocked or 'none'}")
     finally:
         await client.close()
