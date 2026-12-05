@@ -188,6 +188,7 @@ class ClientConfig:
     block_webgl: bool = False
     webgl_mode: str = "software"
     prefs_profile: str = "current"
+    render_mode: str = "own"
     headless: Any = "virtual"        # "virtual" | True | False
     humanize: Any = True
     locale: str = "vi-VN"
@@ -508,7 +509,7 @@ class Client:
         """Render the widget ourselves instead of trusting the page's loader."""
         assert self._page is not None
         try:
-            verdict = await self._eval_main(js.RENDER) or {}
+            verdict = await self._eval_main(js.RENDER, {"mode": self.cfg.render_mode}) or {}
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "reason": "evaluate-failed", "detail": str(exc)}
         log.info("turnstile render: %s", verdict)

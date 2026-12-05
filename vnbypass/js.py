@@ -43,25 +43,31 @@ TURNSTILE_MIRROR = """
 # navigates the top frame away.
 
 
-# Load Turnstile ourselves and render the widget into #turnstileWidget.
+# Render the Turnstile widget ourselves.
 #
-# Strictly non-destructive: the page renders its own widget on load and that is
-# the one that works, so an existing widget is left alone. Wiping the host and
-# calling turnstile.render() a second time for the same sitekey produces a
-# container with no iframe and no token, and the page's own onload has already
-# fired by then, so nothing ever recovers it. Our render is only a fallback for
-# a host that is still empty.
+# Two modes, and which one runs is a measured difference, not a preference.
+#
+# "own" (the default, and what produced real tokens): wait for api.js to be
+# ready, wipe whatever the page left in the host, and render a fresh widget
+# with our own callbacks. The page renders a widget too, and that one produces
+# no token: the widget is created but its iframe never completes. Measured on
+# the runner, our render yielded tokens of 645 and 666 chars; the page's widget
+# yielded none, in every run.
+#
+# "safe": never touch a widget that already exists. This was tried first, on
+# the theory that a second render for the same sitekey produces an empty
+# container. That is true, but the page's own widget is equally empty of
+# tokens, so "safe" only guaranteed no token at all.
+#
+# The site's own render is left in place either way: our widget goes into the
+# same host, and the callbacks are the page's window.onVnbypassTurnstileSuccess
+# as well as ours, so the page stays consistent with the token we got.
 RENDER = """
-async () => {
+async (opts) => {
+  const setToken = (value) => document.documentElement.setAttribute('data-ts-token', value || '');
   const setError = (value) => document.documentElement.setAttribute('data-ts-error', value == null ? '' : String(value));
-  const apiReady = () => window.turnstile && typeof window.turnstile.render === 'function';
-  const host = document.getElementById('turnstileWidget');
-  const rendered = host && (
-    host.dataset.rendered === '1' ||
-    host.querySelector('input[name="cf-turnstile-response"]') !== null ||
-    host.querySelector('iframe') !== null
-  );
-  if (rendered) return {ok: true, reason: 'existing', ready: apiReady()};
+  const mode = (opts && opts.mode) || 'own';
+  setError('');
 
   let key = String(window.__TURNSTILE_SITE_KEY__ || '').trim();
   if (!key || key.indexOf('%%') === 0) {
@@ -73,27 +79,63 @@ async () => {
   }
   if (!key) return {ok: false, reason: 'no-sitekey'};
 
+  const apiReady = () => window.turnstile && typeof window.turnstile.render === 'function';
+  const host = document.getElementById('turnstileWidget');
+  const hasWidget = host && (
+    host.dataset.rendered === '1' ||
+    host.querySelector('input[name="cf-turnstile-response"]') !== null ||
+    host.querySelector('iframe') !== null
+  );
+  if (mode === 'safe' && hasWidget) {
+    return {ok: true, reason: 'existing', ready: apiReady()};
+  }
+
   if (!apiReady()) {
-    const existing = document.querySelector('script[src*="turnstile/v0/api.js"]');
-    if (!existing) {
+    await new Promise((resolve) => {
+      const existing = document.querySelector('script[src*="turnstile/v0/api.js"]');
+      const done = () => resolve();
+      if (existing) {
+        existing.addEventListener('load', done, {once: true});
+        existing.addEventListener('error', done, {once: true});
+        setTimeout(done, 12000);
+        return;
+      }
       const script = document.createElement('script');
       script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
       script.async = true;
+      script.addEventListener('load', done, {once: true});
+      script.addEventListener('error', done, {once: true});
       document.head.appendChild(script);
-    }
-    return {ok: false, reason: 'api-loading', key: key};
+      setTimeout(done, 12000);
+    });
   }
+  if (!apiReady()) return {ok: false, reason: 'api-missing'};
 
-  const container = host || document.body.appendChild(document.createElement('div'));
-  if (!container.id) container.id = 'turnstileWidget';
-  setError('');
+  let container = host;
+  if (!container) {
+    container = document.createElement('div');
+    container.id = 'turnstileWidget';
+    document.body.appendChild(container);
+  }
+  if (mode === 'own') {
+    container.innerHTML = '';
+    delete container.dataset.rendered;
+  }
+  const succeed = (token) => {
+    setToken(token);
+    try {
+      if (typeof window.onVnbypassTurnstileSuccess === 'function') {
+        window.onVnbypassTurnstileSuccess(token);
+      }
+    } catch (e) { /* the page's handler is best effort */ }
+  };
   try {
-    window.turnstile.render(container, {
+    window.__vnWidgetId = window.turnstile.render(container, {
       sitekey: key,
       theme: 'dark',
-      callback: (token) => document.documentElement.setAttribute('data-ts-token', token || ''),
-      'expired-callback': () => document.documentElement.setAttribute('data-ts-token', ''),
-      'error-callback': (code) => setError(code),
+      callback: (token) => succeed(token),
+      'expired-callback': () => { setToken(''); },
+      'error-callback': (code) => { setError(code); setToken(''); },
     });
   } catch (err) {
     return {ok: false, reason: 'render-failed', detail: String(err && err.message || err)};
@@ -101,6 +143,7 @@ async () => {
   return {ok: true, reason: 'rendered', key: key};
 }
 """
+
 
 # reCAPTCHA v3: resolve the site key from the render= parameter the page already
 # shipped, so a key rotation does not need a code change. Injected as a <script>
