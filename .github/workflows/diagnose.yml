@@ -83,6 +83,8 @@ jobs:
           token = os.environ['TELEGRAM_BOT_TOKEN']
           url = f'https://api.telegram.org/bot{token}/getMyCommands'
           d = json.load(urllib.request.urlopen(url, timeout=20))
+          me = json.load(urllib.request.urlopen(f'https://api.telegram.org/bot{token}/getMe', timeout=20))
+          print('me:', me.get('result', {}).get('username'), me.get('result', {}).get('id'))
           print('ok:', d.get('ok'))
           for c in d.get('result', []):
               print(f"  /{c['command']:<10} {c['description']}")
