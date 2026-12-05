@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -40,12 +41,44 @@ async def ask(captcha: dict) -> dict | None:
     return {"answer": numbers if kind == "order" else sorted(n - 1 for n in numbers)}
 
 
+API_JS = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit"
+
+
+def direct_fetch(url: str) -> str:
+    """Same request the browser makes, from Python, to separate network from browser."""
+    request = urllib.request.Request(url, headers={"user-agent": "Mozilla/5.0", "accept": "*/*"})
+    try:
+        with urllib.request.urlopen(request, timeout=25) as response:
+            body = response.read()
+            return f"HTTP {response.status} · {len(body)} bytes · ctype {response.headers.get('content-type')}"
+    except Exception as exc:  # noqa: BLE001 - diagnose reports, never raises
+        return f"FAILED {type(exc).__name__}: {exc}"
+
+
 async def diagnose() -> int:
     """Prove the browser can reach a Turnstile token without spending a submit."""
     client = Client(ClientConfig(headless=os.environ.get("CAMOUFOX_HEADLESS", "virtual")))
     await client.start()
+    page = client._page
+    console: list[str] = []
+    errors: list[str] = []
+    responses: list[str] = []
+
+    page.on("console", lambda m: console.append(f"{m.type}: {m.text}"[:200]))
+    page.on("pageerror", lambda e: errors.append(str(e)[:200]))
+    page.on("response", lambda r: responses.append(f"{r.status} {r.url[:120]}")
+            if "cloudflare.com" in r.url or "turnstile" in r.url else None)
+
     ok = False
     try:
+        print(f"direct  : {direct_fetch(API_JS)}")
+        await client._load()
+        print(f"page    : {page.url}")
+        csp = await page.evaluate(
+            "() => { const m = document.querySelector('meta[http-equiv=\"Content-Security-Policy\"]');"
+            " return m ? m.content.slice(0, 160) : 'none'; }"
+        )
+        print(f"csp     : {csp}")
         verdict = await client._render_turnstile()
         print(f"render  : {verdict}")
         try:
@@ -54,8 +87,24 @@ async def diagnose() -> int:
             ok = bool(token)
         except Exception as exc:  # noqa: BLE001 - diagnose prints instead of raising
             print(f"token   : FAILED {exc}")
-        state = await client._page.evaluate("() => ({ua: navigator.userAgent})")
-        print(f"ua      : {state.get('ua')}")
+
+        probe = await page.evaluate("""() => {
+          const host = document.getElementById('turnstileWidget');
+          return {
+            ua: navigator.userAgent,
+            turnstile: typeof window.turnstile,
+            scripts: Array.from(document.scripts).map(s => s.src).filter(Boolean).slice(-6),
+            widget: host ? host.outerHTML.slice(0, 300) : 'missing',
+            readyState: document.readyState,
+          };
+        }""")
+        print(f"ua      : {probe['ua']}")
+        print(f"window  : turnstile={probe['turnstile']} readyState={probe['readyState']}")
+        print(f"widget  : {probe['widget']}")
+        print(f"scripts : {probe['scripts']}")
+        print(f"cf resp : {responses[-6:] or 'none'}")
+        print(f"console : {console[-8:] or 'none'}")
+        print(f"errors  : {errors[-5:] or 'none'}")
         print(f"blocked : {client._blocked or 'none'}")
     finally:
         await client.close()
