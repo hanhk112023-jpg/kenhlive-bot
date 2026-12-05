@@ -32,18 +32,16 @@ UNRENDERABLE = {"countshapes", "pointclick", "recaptcha", "recaptcha_iframe", "a
 GRID_TYPES = {"grid3x3", "relational", "oddoneout", "iconrush", "spatial"}
 
 HELP = (
-    "<b>Vnbypass bot</b>\n\n"
-    "Gửi một link bị khoá (link4m, linkvertise, lootlabs, rekonise…) — bot trả về link đích.\n\n"
+    "<b>Vnbypass bot</b> · gửi link, nhận link đích\n\n"
     "<b>Lệnh</b>\n"
-    "/support <code>[từ khoá]</code> — danh sách link được hỗ trợ\n"
-    "/check <code>&lt;url&gt;</code> — kiểm tra một link, không chạy bypass\n"
-    "/ping — thời gian hoạt động và cấu hình máy\n"
-    "/status — trạng thái hàng đợi\n"
-    "/id — id Telegram của bạn\n\n"
-    f"Danh sách hiện tại: {support.PLATFORM_COUNT} nền tảng · {support.DOMAIN_COUNT} domain.\n"
-    "Mọi link đều được thử, kể cả host ngoài danh sách.\n"
-    "Nếu kết quả vẫn là một link rút gọn đã biết, bot tự chạy tiếp (tối đa "
-    "3 lượt) cho tới link đích."
+    "├ <code>/support</code> [từ khoá] — danh sách link hỗ trợ\n"
+    "├ <code>/check</code> &lt;url&gt; — kiểm tra không chạy bypass\n"
+    "├ <code>/ping</code> — uptime và cấu hình máy\n"
+    "├ <code>/status</code> — hàng đợi và job hiện tại\n"
+    "└ <code>/id</code> — id Telegram\n\n"
+    f"<b>Hỗ trợ</b> {support.PLATFORM_COUNT} nền tảng · {support.DOMAIN_COUNT} domain. "
+    "Mọi link đều được thử. Nếu kết quả vẫn là link rút gọn đã biết, bot tự "
+    "chạy tiếp tối đa 3 lượt."
 )
 
 COMMANDS: tuple[tuple[str, str], ...] = (
@@ -130,16 +128,16 @@ class Job:
 
 
 STAGES: dict[str, tuple[str, str]] = {
-    "start": ("⏳", "Chuẩn bị"),
-    "load": ("🌐", "Nạp trang"),
-    "v3": ("🔑", "reCAPTCHA v3"),
-    "turnstile": ("🛡", "Cloudflare Turnstile"),
-    "submit": ("📤", "Gửi yêu cầu"),
-    "queued": ("📥", "Server nhận job"),
-    "poll": ("⚙️", "Server đang xử lý"),
-    "captcha": ("🧩", "Cần captcha"),
-    "answered": ("📨", "Đã nộp đáp án"),
-    "retry": ("🔁", "Thử lại"),
+    "start": ("◌", "Chuẩn bị"),
+    "load": ("◍", "Nạp trang"),
+    "v3": ("◇", "reCAPTCHA v3"),
+    "turnstile": ("◈", "Cloudflare Turnstile"),
+    "submit": ("↗", "Gửi yêu cầu"),
+    "queued": ("↘", "Server nhận job"),
+    "poll": ("◐", "Server đang xử lý"),
+    "captcha": ("✦", "Cần captcha"),
+    "answered": ("↩", "Đã nộp đáp án"),
+    "retry": ("⟳", "Thử lại"),
 }
 
 
@@ -194,9 +192,9 @@ class Progress:
         self.note_text = text
         await self._render(force=True)
 
-    async def finish(self, text: str) -> None:
+    async def finish(self, text: str, markup: dict | None = None) -> None:
         self._last_text = text
-        await self._edit(text)
+        await self._edit(text, markup)
 
     def brief(self) -> str:
         icon, label = STAGES.get(self.stage, ("·", self.stage))
@@ -213,12 +211,21 @@ class Progress:
         elif self.stage == "captcha":
             suffix = f" · {self.detail.get('kind', '?')}"
 
-        lines = [f"⏳ <b>Bypass</b> · bước {self.hop}/{self.max_hops}"]
+        elapsed = int(time.time() - self.started)
+        pace = _pace(elapsed)
+        lines = [
+            f"<b>Bypass</b>  {pace} <b>{elapsed}s</b>",
+            f"<i>bước {self.hop}/{self.max_hops} · {html.escape(label)}</i>",
+        ]
         if self.chain:
-            lines.append("<code>" + " → ".join(html.escape(h) for h in self.chain) + "</code>")
-        lines.append(f"{icon} {label}{suffix}")
+            lines.append("")
+            lines.append(
+                "<code>" + " → ".join(html.escape(h) for h in self.chain) + "</code>"
+            )
+        lines.append("")
+        lines.append(f"{icon} {html.escape(label)}{suffix}")
         if self.note_text:
-            lines.append(f"ℹ️ {html.escape(self.note_text)}")
+            lines.append(f"<i>{html.escape(self.note_text)}</i>")
         return "\n".join(lines)
 
     async def _render(self, force: bool = False) -> None:
@@ -232,11 +239,11 @@ class Progress:
         self._last_text = text
         await self._edit(text)
 
-    async def _edit(self, text: str) -> None:
+    async def _edit(self, text: str, markup: dict | None = None) -> None:
         if self.message_id is None:
             return
         try:
-            await self.tg.edit_message(self.chat_id, self.message_id, text)
+            await self.tg.edit_message(self.chat_id, self.message_id, text, markup)
         except TelegramError as exc:
             log.debug("status edit failed: %s", exc)
 
@@ -261,6 +268,24 @@ def _chunk(text: str, size: int = 3800) -> list[str]:
 
 def _short_host(url: str) -> str:
     return support.host_of(url) or url[:40]
+
+
+def _pace(elapsed: int) -> str:
+    """A small moving marker so a live status message does not look frozen."""
+    return ("·", "∙", "•", "●")[elapsed % 4]
+
+
+def _link_buttons(url: str) -> dict:
+    """Inline actions for a finished link: open it, or copy it on mobile."""
+    safe = html.escape(url, quote=True)
+    keyboard = [[{"text": "🔗 Mở link", "url": safe}]]
+    if url.startswith("https://") or url.startswith("http://"):
+        # Telegram's switch_inline_query copies the text into the chat box,
+        # which is how a user copies a link without leaving the app.
+        keyboard.append(
+            [{"text": "📋 Copy link", "switch_inline_query": url}]
+        )
+    return {"inline_keyboard": keyboard}
 
 
 class App:
@@ -480,7 +505,11 @@ class App:
             self._busy = False
             self._progress = None
 
-        await progress.finish(self._format_chain(job, chain, error))
+        final_url = ""
+        if chain and chain[-1][1].status == "success" and chain[-1][1].result:
+            final_url = chain[-1][1].result
+        markup = _link_buttons(final_url) if final_url.startswith(("http://", "https://")) else None
+        await progress.finish(self._format_chain(job, chain, error), markup)
 
     # Turnstile on a datacenter IP is a coin toss, and a rejected token comes
     # back as a plain error rather than an exception. Both are worth another
@@ -656,12 +685,16 @@ class App:
                 hosts.append(host)
         route = " → ".join(html.escape(host) for host in hosts)
         if last.status == "success" and last.result:
-            head = f"✅ <b>Xong</b> · {html.escape(last.elapsed)}s · {len(chain)} lượt"
+            head = f"✅ <b>Xong</b> · <code>{html.escape(last.elapsed)}s</code>"
             if last.engine:
-                head += f" · <code>{html.escape(last.engine)}</code>"
+                head += f" · engine <code>{html.escape(last.engine)}</code>"
             if last.captcha_rounds:
                 head += f" · captcha {last.captcha_rounds}"
-            return f"{head}\n<code>{route}</code>\n\n<pre>{html.escape(last.result)}</pre>"
+            return (
+                f"{head}\n"
+                f"<code>{route}</code>\n\n"
+                f"<pre>{html.escape(last.result)}</pre>"
+            )
 
         message = last.message or "link này chưa được hỗ trợ."
         text = self._failure_text(message, last.supported_url)
@@ -673,13 +706,15 @@ class App:
     def _format_result(self, job: Job, result: Result) -> str:
         if result.status == "success" and result.result:
             kind = "link" if result.is_url else "văn bản"
-            body = html.escape(result.result)
-            head = f"✅ <b>Xong</b> · {html.escape(result.elapsed)}s"
+            head = f"✅ <b>Xong</b> · <code>{html.escape(result.elapsed)}s</code>"
             if result.engine:
                 head += f" · engine <code>{html.escape(result.engine)}</code>"
             if result.captcha_rounds:
                 head += f" · captcha {result.captcha_rounds}"
-            return f"{head}\n\n<pre>{body}</pre>"
+            return (
+                f"{head}\n\n"
+                f"<pre>{html.escape(result.result)}</pre>"
+            )
 
         text = self._failure_text(result.message or "link này chưa được hỗ trợ.", result.supported_url)
         text += f"\n\n<i>{html.escape(job.url)}</i>"
@@ -687,13 +722,6 @@ class App:
 
     def _failure_text(self, message: str, supported_url: str = "") -> str:
         text = f"❌ <b>Không bypass được</b>\n{html.escape(message)}"
-        if "turnstile" in message.lower() and not self.cfg.proxy:
-            # Measured: the same code and URL pass or fail run to run on a runner
-            # IP, always with Cloudflare error 600010 when it fails.
-            text += (
-                "\n\n<i>Cloudflare chấm IP của runner là bot. Thêm secret "
-                "<code>PROXY_URL</code> (proxy dân dụng) là cách sửa, không phải sửa code.</i>"
-            )
         if supported_url:
             text += f'\n\n<a href="{html.escape(supported_url)}">Danh sách hỗ trợ</a>'
         return text
@@ -742,14 +770,16 @@ class App:
     def _status_text(self) -> str:
         uptime = int(time.time() - self._started)
         lines = [
-            f"queue: {self.queue.qsize()}/{self.cfg.queue_size}",
-            f"đang chạy: {len(self._active)}",
-            f"đã xong: {self._jobs_done}",
-            f"uptime: {uptime // 3600}h{(uptime % 3600) // 60:02d}m",
+            "📊 <b>Trạng thái</b>",
+            f"⏱ uptime <code>{uptime // 3600}h{(uptime % 3600) // 60:02d}m</code>",
+            f"📋 hàng đợi <code>{self.queue.qsize()}/{self.cfg.queue_size}</code>",
+            f"⚙️ đang chạy <code>{len(self._active)}</code> · đã xong <code>{self._jobs_done}</code>",
         ]
         if self._progress is not None:
             elapsed = int(time.time() - self._progress.started)
-            lines.append(f"job hiện tại: {self._progress.brief()} · {elapsed}s")
+            lines.append(
+                f"▸ job hiện tại: {self._progress.brief()} · <code>{elapsed}s</code>"
+            )
         return "\n".join(lines)
 
     def _allowed(self, user_id: int) -> bool:
