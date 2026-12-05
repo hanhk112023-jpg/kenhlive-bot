@@ -140,6 +140,16 @@ async (opts) => {
   } catch (err) {
     return {ok: false, reason: 'render-failed', detail: String(err && err.message || err)};
   }
+  if (mode === 'own') {
+    // Claim the host so the page does not render over our widget. The page's
+    // own renderTurnstile() returns early when dataset.rendered === '1', and
+    // its __onTurnstileApiReady fires whenever api.js finishes loading, which
+    // can be after our render. When it does, the page's second render for the
+    // same sitekey replaces the host with an empty container: the widget is
+    // left with no iframe and no token. Measured on the runner, the runs that
+    // failed had exactly that shape (data-rendered="1" and an empty value).
+    container.dataset.rendered = '1';
+  }
   return {ok: true, reason: 'rendered', key: key};
 }
 """
