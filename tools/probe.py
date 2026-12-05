@@ -55,60 +55,66 @@ def direct_fetch(url: str) -> str:
         return f"FAILED {type(exc).__name__}: {exc}"
 
 
-async def diagnose() -> int:
-    """Prove the browser can reach a Turnstile token without spending a submit."""
-    client = Client(ClientConfig(headless=os.environ.get("CAMOUFOX_HEADLESS", "virtual")))
-    await client.start()
-    page = client._page
+async def diagnose_backend(backend: str) -> bool:
+    """One backend, full instrumentation. Returns whether a token arrived."""
+    print(f"\n{'=' * 70}\nbackend: {backend}")
+    client = Client(
+        ClientConfig(
+            backend=backend,
+            headless=os.environ.get("CAMOUFOX_HEADLESS", "virtual"),
+            turnstile_timeout=45,
+        )
+    )
     console: list[str] = []
     errors: list[str] = []
-    responses: list[str] = []
+    try:
+        await client.start()
+    except Exception as exc:  # noqa: BLE001 - a backend that cannot launch is a result too
+        print(f"launch  : FAILED {type(exc).__name__}: {str(exc)[:200]}")
+        return False
 
-    page.on("console", lambda m: console.append(f"{m.type}: {m.text}"[:200]))
-    page.on("pageerror", lambda e: errors.append(str(e)[:200]))
-    page.on("response", lambda r: responses.append(f"{r.status} {r.url[:120]}")
-            if "cloudflare.com" in r.url or "turnstile" in r.url else None)
+    page = client._page
+    page.on("console", lambda m: console.append(f"{m.type}: {m.text}"[:160]))
+    page.on("pageerror", lambda e: errors.append(str(e)[:160]))
 
     ok = False
     try:
-        print(f"direct  : {direct_fetch(API_JS)}")
-        await client._load()
-        print(f"page    : {page.url}")
-        csp = await page.evaluate(
-            "() => { const m = document.querySelector('meta[http-equiv=\"Content-Security-Policy\"]');"
-            " return m ? m.content.slice(0, 160) : 'none'; }"
-        )
-        print(f"csp     : {csp}")
         verdict = await client._render_turnstile()
         print(f"render  : {verdict}")
         try:
             token = await client._turnstile_token()
-            print(f"token   : {len(token)} chars, prefix {token[:12]!r}")
+            print(f"token   : {len(token)} chars, prefix {token[:14]!r}")
             ok = bool(token)
-        except Exception as exc:  # noqa: BLE001 - diagnose prints instead of raising
-            print(f"token   : FAILED {exc}")
-
+        except Exception as exc:  # noqa: BLE001
+            print(f"token   : FAILED {str(exc)[:220]}")
         probe = await page.evaluate("""() => {
           const host = document.getElementById('turnstileWidget');
           return {
-            ua: navigator.userAgent,
+            ua: navigator.userAgent.slice(0, 90),
             turnstile: typeof window.turnstile,
-            scripts: Array.from(document.scripts).map(s => s.src).filter(Boolean).slice(-6),
-            widget: host ? host.outerHTML.slice(0, 300) : 'missing',
-            readyState: document.readyState,
+            widget: host ? host.outerHTML.slice(0, 160) : 'missing',
+            frames: Array.from(document.querySelectorAll('iframe')).length,
           };
         }""")
         print(f"ua      : {probe['ua']}")
-        print(f"window  : turnstile={probe['turnstile']} readyState={probe['readyState']}")
+        print(f"state   : turnstile={probe['turnstile']} frames={probe['frames']}")
         print(f"widget  : {probe['widget']}")
-        print(f"scripts : {probe['scripts']}")
-        print(f"cf resp : {responses[-6:] or 'none'}")
-        print(f"console : {console[-8:] or 'none'}")
-        print(f"errors  : {errors[-5:] or 'none'}")
+        print(f"console : {console[-6:] or 'none'}")
+        print(f"errors  : {errors[-4:] or 'none'}")
         print(f"blocked : {client._blocked or 'none'}")
     finally:
         await client.close()
-    return 0 if ok else 1
+    return ok
+
+
+async def diagnose() -> int:
+    """Try each backend and report which one can reach a Turnstile token."""
+    wanted = os.environ.get("DIAGNOSE_BACKENDS", "camoufox,firefox,chromium").split(",")
+    results = {}
+    for backend in [b.strip() for b in wanted if b.strip()]:
+        results[backend] = await diagnose_backend(backend)
+    print(f"\n{'=' * 70}\nsummary: {results}")
+    return 0 if any(results.values()) else 1
 
 
 async def main(argv: list[str]) -> int:

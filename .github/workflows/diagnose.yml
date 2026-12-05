@@ -33,7 +33,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq xvfb
-          sudo env "PATH=$PATH" python -m playwright install-deps firefox
+          sudo env "PATH=$PATH" python -m playwright install --with-deps firefox chromium
 
       - name: Fetch camoufox build
         run: python -m camoufox fetch
@@ -42,5 +42,6 @@ jobs:
         env:
           PROXY_URL: ${{ secrets.PROXY_URL }}
           CAMOUFOX_HEADLESS: virtual
+          DIAGNOSE_BACKENDS: camoufox,firefox,chromium
           LOG_LEVEL: INFO
         run: python tools/probe.py --diagnose

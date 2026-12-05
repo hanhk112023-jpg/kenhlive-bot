@@ -20,6 +20,7 @@ from typing import Any, Awaitable, Callable, Optional
 
 from camoufox import DefaultAddons
 from camoufox.async_api import AsyncCamoufox
+from playwright.async_api import async_playwright
 
 from . import js
 
@@ -59,6 +60,10 @@ ProgressHandler = Callable[[str, dict[str, Any]], Awaitable[None]]
 
 @dataclass(slots=True)
 class ClientConfig:
+    # camoufox spoofs a full fingerprint; the plain playwright builds send an
+    # honest one. Turnstile scores both, and the spoof is not automatically the
+    # better score, so which one is used is a deployment decision.
+    backend: str = "camoufox"        # camoufox | firefox | chromium
     headless: Any = "virtual"        # "virtual" | True | False
     humanize: Any = True
     locale: str = "vi-VN"
@@ -77,6 +82,7 @@ class Client:
     def __init__(self, config: ClientConfig | None = None) -> None:
         self.cfg = config or ClientConfig()
         self._cm: AsyncCamoufox | None = None
+        self._pw: Any = None
         self._browser: Any = None
         self._page: Any = None
         # Requests the browser refused to make. uBlock Origin (bundled with
@@ -87,6 +93,31 @@ class Client:
 
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
+        if self.cfg.backend == "camoufox":
+            await self._start_camoufox()
+        else:
+            await self._start_playwright()
+
+        page = await self._browser.new_page()
+        await page.add_init_script(js.TURNSTILE_MIRROR)
+        page.set_default_timeout(30_000)
+        page.set_default_navigation_timeout(45_000)
+        page.on("requestfailed", self._on_request_failed)
+        self._page = page
+        await self._load()
+        log.info("browser ready (%s)", self.cfg.backend)
+
+    async def _start_playwright(self) -> None:
+        self._pw = await async_playwright().start()
+        launcher = self._pw.chromium if self.cfg.backend == "chromium" else self._pw.firefox
+        options: dict[str, Any] = {"headless": True}
+        if self.cfg.backend == "chromium":
+            options["args"] = ["--no-sandbox", "--disable-dev-shm-usage"]
+        if self.cfg.proxy:
+            options["proxy"] = self.cfg.proxy
+        self._browser = await launcher.launch(**options)
+
+    async def _start_camoufox(self) -> None:
         options: dict[str, Any] = {
             "headless": self.cfg.headless,
             "humanize": self.cfg.humanize,
@@ -109,14 +140,6 @@ class Client:
 
         self._cm = AsyncCamoufox(**options)
         self._browser = await self._cm.__aenter__()
-        page = await self._browser.new_page()
-        await page.add_init_script(js.TURNSTILE_MIRROR)
-        page.set_default_timeout(30_000)
-        page.set_default_navigation_timeout(45_000)
-        page.on("requestfailed", self._on_request_failed)
-        self._page = page
-        await self._load()
-        log.info("browser ready")
 
     async def close(self) -> None:
         page, self._page = self._page, None
@@ -126,10 +149,21 @@ class Client:
             except Exception:  # noqa: BLE001 - teardown must not mask the exit path
                 pass
         cm, self._cm = self._cm, None
-        self._browser = None
+        browser, self._browser = self._browser, None
         if cm is not None:
             try:
                 await cm.__aexit__(None, None, None)
+            except Exception:  # noqa: BLE001
+                pass
+        elif browser is not None:
+            try:
+                await browser.close()
+            except Exception:  # noqa: BLE001
+                pass
+        pw, self._pw = self._pw, None
+        if pw is not None:
+            try:
+                await pw.stop()
             except Exception:  # noqa: BLE001
                 pass
 
