@@ -45,7 +45,18 @@ Xác nhận: HMAC tính lại từ `token` + `envelope` của request đã bắt
 - Server xác thực bằng siteverify; token gắn với phiên TLS sinh ra nó. Không thể chế tạo, không thể replay, không lấy được từ HAR (token trong HAR đã chết).
 - Trang còn gửi kèm reCAPTCHA v3 (`render=6Lf_njguAAAAAC4kR6s2oeD9wDppW8OWb1bAK8EY`, action `bypass`) trong trường `captchaV3Token`. Trang tự gửi chuỗi rỗng khi không lấy được token, nên bot cũng vậy và để server quyết.
 
-## 2. "Vượt Cloudflare" thực chất là gì
+## 2. Bốn thứ chặn đường, theo đúng thứ tự gặp phải
+
+Ghi lại vì mỗi cái đều im lặng và chỉ lộ ra khi soi log:
+
+1. **uBlock Origin của camoufox.** Camoufox bật sẵn uBO; filter list của nó chặn `challenges.cloudflare.com` nên `api.js` không chạy, `window.turnstile` không tồn tại, widget trống. Sửa: `exclude_addons=[DefaultAddons.UBO]`.
+2. **Firefox ETP + partition storage.** Log console: `Blocked https://challenges.cloudflare.com^userContextId=6 third party from extracting canvas data` và `WebGL context was lost`. Challenge cần đọc canvas và cần storage không bị chia vùng. Sửa: `TURNSTILE_PREFS` trong `vnbypass/client.py` (tắt tracking protection, tắt network state partitioning, `cookieBehavior=0`, bật lại WebGL).
+3. **DNS: `brunhild.challenges.cloudflare.com` chỉ có bản ghi AAAA.** Runner GitHub không có IPv6 → `ERR_NAME_NOT_RESOLVED` → widget xoá iframe và retry mỗi 18 giây, không bao giờ ra token. Đây là lý do cả ba backend đều thất bại giống nhau. Sửa: `vnbypass/hosts.py` lấy IPv4 nhúng trong AAAA (`2606:4700::6812:1192` → `104.18.17.146`) và ghi alias vào `/etc/hosts`; workflow chạy bước này bằng `sudo`.
+4. **Firefox Xray.** Token về rồi nhưng bước ký chết: `Accessing TypedArray data over Xrays is slow, and forbidden`. `page.evaluate` chạy trong sandbox có Xray wrapper, `b64url` duyệt `Uint8Array` và `crypto.subtle.importKey` nhận `Uint8Array` đều bị chặn ở đó. Sửa: `Client._eval_main` chèn code qua thẻ `<script>` (luôn chạy ở main world) và nhận kết quả qua data attribute.
+
+Chọn backend bằng số đo trên runner, không bằng cảm giác: camoufox ra token 666 ký tự, chromium bị Turnstile từ chối với mã `600010`, firefox không hoàn tất challenge.
+
+## 3. "Vượt Cloudflare" thực chất là gì
 
 Cloudflare ở đây **không** phải một thử thách WAF trên đường API. Kiểm chứng:
 
@@ -59,7 +70,7 @@ Camoufox (Firefox đã vá fingerprint) được chọn vì Turnstile chấm đi
 
 Đánh đổi thật: IP datacenter của GitHub Actions vẫn có thể bị Turnstile chấm thấp. Nếu log báo `turnstile produced no token`, gắn `PROXY_URL` residential là cách sửa — không phải sửa code.
 
-## 3. Kiến trúc
+## 4. Kiến trúc
 
 ```
 bot.py                 vòng long-poll Telegram, hàng đợi, worker một job/lần
@@ -121,7 +132,7 @@ Danh sách sinh từ HTML của `https://vnbypass.com/supported` (90 domain, tra
 python tools/refresh_supported.py
 ```
 
-## 4. Deploy lên GitHub
+## 5. Deploy lên GitHub
 
 1. Tạo bot với [@BotFather](https://t.me/BotFather), lấy token.
 2. Đẩy repo này lên GitHub (public hay private đều chạy; xem mục 6 về phút Actions).
@@ -134,13 +145,14 @@ python tools/refresh_supported.py
 
 Workflow dùng `cron: */15` + `concurrency` (một job chạy, một job chờ). Mỗi job sống tối đa 5h40m rồi thoát; job chờ kế tiếp vào ngay. Không cần PAT, không cần webhook, không cần server.
 
-## 5. Biến môi trường
+## 6. Biến môi trường
 
 | Biến | Mặc định | Ý nghĩa |
 |---|---|---|
 | `TELEGRAM_BOT_TOKEN` | — | bắt buộc |
 | `ALLOWED_USERS` | trống | id Telegram được phép, cách nhau `,` |
 | `PROXY_URL` | trống | proxy cho camoufox, `http://user:pass@host:port` |
+| `BROWSER_BACKEND` | `camoufox` | `camoufox` / `chromium` / `firefox`. Chỉ camoufox qua được Turnstile trên runner |
 | `CAMOUFOX_HEADLESS` | `virtual` | `virtual` (Xvfb) / `true` / `false` |
 | `CAMOUFOX_OS` | trống | ghim fingerprint vào một HĐH: `windows` / `macos` / `linux`. Để trống thì fpgen tự chọn. Không truyền danh sách nhiều HĐH — fpgen bản đang cài ném `InvalidConstraints` |
 | `CAMOUFOX_GEOIP` | `0` | `1` = khớp timezone/locale theo IP proxy (cần `camoufox[geoip]`) |
@@ -152,7 +164,7 @@ Workflow dùng `cron: */15` + `concurrency` (một job chạy, một job chờ).
 | `QUEUE_SIZE` | `8` | số job xếp hàng |
 | `MAX_CHAIN_HOPS` | `3` | số lần tự chạy tiếp khi kết quả vẫn là link rút gọn |
 
-## 6. Giới hạn thật
+## 7. Giới hạn thật
 
 - **Rate limit server**: ~10 POST / 60 giây / IP. Bot xếp hàng một job/lần, giãn cách 6 giây, và khi gặp 429 thì đọc số phút trong message rồi nghỉ đúng bằng đó. Runner GitHub dùng chung dải IP, nên 429 có thể đến sớm hơn dự đoán.
 - **Một job một lúc**: Turnstile token dùng một lần và mỗi job cần một trang mới. Chạy song song nghĩa là nhiều trình duyệt, ~700 MB RAM mỗi cái.
@@ -160,7 +172,7 @@ Workflow dùng `cron: */15` + `concurrency` (một job chạy, một job chờ).
 - **Schedule 60 ngày**: GitHub tắt workflow theo lịch nếu repo không có commit trong 60 ngày. Commit lẻ một lần mỗi tháng, hoặc bật lại tay trong tab Actions.
 - **Captcha trong job**: các loại `text_image`, `grid3x3`, `relational`, `oddoneout`, `iconrush`, `spatial`, `order` được gửi ảnh về chat và nhận đáp án. `countshapes`, `pointclick`, `recaptcha`, `recaptcha_iframe` không hiển thị được trong chat nên bot gửi `skip` để server phát challenge mới; quá 3 lần thì bỏ job.
 
-## 7. Đã kiểm chứng gì, chưa kiểm chứng gì
+## 8. Đã kiểm chứng gì
 
 Chạy được trên máy này:
 
@@ -170,14 +182,28 @@ Chạy được trên máy này:
 - Turnstile: uBlock Origin đi kèm camoufox bị loại khỏi launch options; widget được bot tự render (không phụ thuộc loader của trang); lỗi render trả về ngay thay vì chờ 90s; hook `requestfailed` ghi lại request bị chặn.
 - Chuỗi bypass và trạng thái trực tiếp: 1 hop, 2 hop, chạm trần `MAX_CHAIN_HOPS`, chống vòng lặp, dừng khi lỗi, retry sau 429, restart trình duyệt khi lỗi transport, một tin nhắn trạng thái duy nhất, câu chữ từng stage, `/status` hiện job đang chạy — 27 case, tất cả pass.
 
-**Chưa** chạy được: phần camoufox thật. Bản tải về là 1.3 GB nén, giải nén ~3 GB, máy này chỉ còn 400 MB trống nên `camoufox fetch` dừng ở `No space left on device`. Vì vậy đường đi `mở trang → chờ token Turnstile → submit` mới chỉ đúng về mặt giao thức, chưa có lần chạy thật nào xác nhận Turnstile chấp nhận fingerprint của camoufox trên IP của runner. Kiểm tra bằng `tools/probe.py` trên máy còn đĩa, hoặc xem log lần chạy đầu tiên trên Actions.
+Chạy thật trên GitHub Actions (run 47519864837, workflow `Diagnose` với input `url`):
 
-## 8. Khi log báo lỗi
+```
+status  : success
+elapsed : 0.00s
+engine  : link4m
+result  : https://www.mediafire.com/file/l79vmwr1tlkh6c/ACE•CHEATVIP_3.2.18_1796286208.ipa/file
+```
+
+Đúng link mà request trong HAR trả về. Trước đó cùng workflow xác nhận camoufox lấy token Turnstile 666 ký tự, chromium bị từ chối `600010`, firefox không xong.
+
+Chẩn đoán lặp lại được bất cứ lúc nào: **Actions → Diagnose → Run workflow**, điền `url` để chạy bypass thật, bỏ trống để chỉ kiểm Turnstile.
+
+## 9. Khi log báo lỗi
 
 | Log | Nghĩa | Sửa |
 |---|---|---|
-| `turnstile widget could not be rendered: {... 'reason': 'api-missing'}` | `api.js` của Cloudflare không chạy được — thường do uBlock Origin chặn | đã xử lý: `exclude_addons=[DefaultAddons.UBO]` trong `vnbypass/client.py`. Nếu tái diễn, xem khoá `blocked` trong log (ghi lại request bị chặn) |
-| `turnstile produced no token in 90s: {...}` | widget render nhưng không nhả token — IP bị chấm điểm thấp | thêm `PROXY_URL` residential |
+| `turnstile produced no token in 90s` + `blocked: [... ERR_NAME_NOT_RESOLVED brunhild...]` | alias IPv4 mất, hoặc `/etc/hosts` không ghi được | chạy `sudo python -m vnbypass.hosts`; thêm host AAAA-only mới vào `vnbypass/hosts.py` |
+| `turnstile produced no token in 90s` + `error: '600010'` | Cloudflare từ chối trình duyệt đó | đổi `BROWSER_BACKEND=camoufox` |
+| `Blocked ... third party from extracting canvas data` | ETP bật lại | kiểm `TURNSTILE_PREFS` trong `vnbypass/client.py` |
+| `Accessing TypedArray data over Xrays` | code chạy qua `page.evaluate` thay vì `_eval_main` | dùng `_eval_main` cho mọi JS đụng tới crypto |
+| `turnstile produced no token` không kèm gì lạ | IP datacenter bị chấm điểm thấp | thêm `PROXY_URL` residential |
 | `CannotFindXvfb` | thiếu xvfb | `sudo apt-get install -y xvfb` (workflow đã làm) |
 | `429` liên tục | IP bị giới hạn | tăng `MIN_SUBMIT_INTERVAL`, hoặc dùng proxy |
 | `another poller is running` | hai instance cùng token | kiểm tra `concurrency` trong workflow |
