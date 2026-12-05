@@ -285,19 +285,6 @@ def _support_buttons(url: str = SUPPORTED_URL) -> dict:
     return {"inline_keyboard": [[{"text": "📖 Danh sách hỗ trợ", "url": url}]]}
 
 
-def _link_buttons(url: str) -> dict:
-    """Inline actions for a finished link: open it, or copy it on mobile."""
-    safe = html.escape(url, quote=True)
-    keyboard = [[{"text": "🔗 Mở link", "url": safe}]]
-    if url.startswith("https://") or url.startswith("http://"):
-        # Telegram's switch_inline_query copies the text into the chat box,
-        # which is how a user copies a link without leaving the app.
-        keyboard.append(
-            [{"text": "📋 Copy link", "switch_inline_query": url}]
-        )
-    return {"inline_keyboard": keyboard}
-
-
 class App:
     def __init__(self, cfg: Config, client: Client, tg: Telegram) -> None:
         self.cfg = cfg
@@ -515,15 +502,11 @@ class App:
             self._busy = False
             self._progress = None
 
-        final_url = ""
-        if chain and chain[-1][1].status == "success" and chain[-1][1].result:
-            final_url = chain[-1][1].result
-        if final_url.startswith(("http://", "https://")):
-            markup = _link_buttons(final_url)
-        elif chain and chain[-1][1].supported_url:
-            markup = _support_buttons(chain[-1][1].supported_url)
-        else:
-            markup = None
+        markup = (
+            _support_buttons(chain[-1][1].supported_url)
+            if chain and chain[-1][1].supported_url and chain[-1][1].status != "success"
+            else None
+        )
         await progress.finish(self._format_chain(job, chain, error), markup)
 
     # Turnstile on a datacenter IP is a coin toss, and a rejected token comes
@@ -700,34 +683,36 @@ class App:
                 hosts.append(host)
         route = " → ".join(html.escape(host) for host in hosts)
         if last.status == "success" and last.result:
-            head = f"✅ <b>Xong</b> · <code>{html.escape(last.elapsed)}s</code>"
-            if last.engine:
-                head += f" · engine <code>{html.escape(last.engine)}</code>"
-            if last.captcha_rounds:
-                head += f" · captcha {last.captcha_rounds}"
-            return (
-                f"{head}\n"
-                f"<code>{route}</code>\n\n"
-                f"<pre>{html.escape(last.result)}</pre>"
-            )
+            return self._success_card(last, route)
 
         message = last.message or "link này chưa được hỗ trợ."
         text = self._failure_text(message, last.supported_url)
         text += f"\n<code>{route}</code>"
         return text
 
+    @staticmethod
+    def _success_card(result: "Result", route: str = "") -> str:
+        meta = [f"⏱ {html.escape(result.elapsed)}s"]
+        if result.engine:
+            meta.append(f"🔧 {html.escape(result.engine)}")
+        if result.captcha_rounds:
+            meta.append(f"🧩 captcha {result.captcha_rounds}")
+        lines = [
+            "✅ <b>Bypass thành công</b>",
+            " · ".join(meta),
+        ]
+        if route:
+            lines.extend(["", f"🔗 <code>{route}</code>"])
+        lines.extend([
+            "",
+            "<b>Kết quả</b>",
+            f"<pre>{html.escape(result.result)}</pre>",
+        ])
+        return "\n".join(lines)
+
     def _format_result(self, job: Job, result: Result) -> str:
         if result.status == "success" and result.result:
-            kind = "link" if result.is_url else "văn bản"
-            head = f"✅ <b>Xong</b> · <code>{html.escape(result.elapsed)}s</code>"
-            if result.engine:
-                head += f" · engine <code>{html.escape(result.engine)}</code>"
-            if result.captcha_rounds:
-                head += f" · captcha {result.captcha_rounds}"
-            return (
-                f"{head}\n\n"
-                f"<pre>{html.escape(result.result)}</pre>"
-            )
+            return self._success_card(result)
 
         text = self._failure_text(result.message or "link này chưa được hỗ trợ.", result.supported_url)
         text += f"\n\n<i>Link: {html.escape(job.url)}</i>"
