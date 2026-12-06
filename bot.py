@@ -296,6 +296,11 @@ def _stage_bar(hop: int, maximum: int, width: int = 10) -> str:
     return "█" * done + "░" * (width - done)
 
 
+def _webapp_buttons(url: str) -> dict:
+    """An inline button that opens the Mini App right inside the chat."""
+    return {"inline_keyboard": [[{"text": "⚡ Mở Mini App", "web_app": {"url": url}}]]}
+
+
 def _support_buttons(url: str = SUPPORTED_URL) -> dict:
     """A single button for the supported-sites page on an error result."""
     return {"inline_keyboard": [[{"text": "📖 Danh sách hỗ trợ", "url": url}]]}
@@ -316,6 +321,11 @@ class App:
         self._jobs_done = 0
         self._busy = False
         self._progress: Progress | None = None
+        # Where the Mini App lives, for the inline button. Read once at
+        # startup: the tunnel hostname changes rarely and the button is sent
+        # per message, so a stale value is not worth a reload.
+        self._webapp = _webapp_url()
+        self._greeted: dict[int, bool] = {}
 
     # ------------------------------------------------------------------- runtime
     async def run(self) -> None:
@@ -399,6 +409,15 @@ class App:
             await self._on_command(chat_id, user_id, text)
             return
 
+        if self._webapp and not self._greeted.get(user_id):
+            # The menu button only shows in chats the user opened with the
+            # bot, and a first link is exactly when the Mini App is useful.
+            self._greeted[user_id] = True
+            await self.tg.send_message(
+                chat_id,
+                "⚡ Mở <b>Mini App</b> để dán link và giải captcha ngay trong app.",
+                _webapp_buttons(self._webapp),
+            )
         await self._submit_link(chat_id, user_id, text)
 
     async def _on_command(self, chat_id: int, user_id: int, text: str) -> None:
@@ -407,7 +426,8 @@ class App:
         argument = argument.strip()
 
         if command in ("/start", "/help"):
-            await self.tg.send_message(chat_id, HELP)
+            markup = _webapp_buttons(self._webapp) if self._webapp else None
+            await self.tg.send_message(chat_id, HELP, markup)
         elif command == "/id":
             await self.tg.send_message(chat_id, f"user id: <code>{user_id}</code>\nchat id: <code>{chat_id}</code>")
         elif command == "/check":
