@@ -50,6 +50,7 @@ GRID_TYPES = {"grid3x3", "relational", "oddoneout", "iconrush", "spatial"}
 HELP = (
     "<b>Vnbypass bot</b> · gửi link, nhận link đích\n\n"
     "<b>Lệnh</b>\n"
+    "├ <code>/app</code> — mở Mini App\n"
     "├ <code>/support</code> [từ khoá] — danh sách link hỗ trợ\n"
     "├ <code>/check</code> &lt;url&gt; — kiểm tra không chạy bypass\n"
     "├ <code>/ping</code> — uptime và cấu hình máy\n"
@@ -62,6 +63,7 @@ HELP = (
 
 COMMANDS: tuple[tuple[str, str], ...] = (
     ("start", "Bắt đầu"),
+    ("app", "Mở Mini App"),
     ("help", "Hướng dẫn sử dụng"),
     ("support", "Xem danh sách link được hỗ trợ"),
     ("check", "Kiểm tra một link có được hỗ trợ không"),
@@ -425,6 +427,16 @@ class App:
         command = command.split("@")[0].lower()
         argument = argument.strip()
 
+        if command == "/app":
+            if not self._webapp:
+                await self.tg.send_message(chat_id, "Mini App chưa sẵn sàng. Thử lại sau ít phút.")
+                return
+            await self.tg.send_message(
+                chat_id,
+                "⚡ <b>Mini App</b> — dán link vào, giải captcha ngay trong app.",
+                _webapp_buttons(self._webapp),
+            )
+            return
         if command in ("/start", "/help"):
             markup = _webapp_buttons(self._webapp) if self._webapp else None
             await self.tg.send_message(chat_id, HELP, markup)
