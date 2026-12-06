@@ -12,7 +12,7 @@
 //! it needs no credential at all; only the bot's writes need the token. (A
 //! gist was tried first: the gist API answers 403 from runner IPs, while the
 //! contents API on the same token works.)
-use anyhow::{Context, Result};
+use anyhow::Result;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Map, Value};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -151,9 +151,4 @@ impl Mailbox {
         }
         false
     }
-}
-
-#[allow(dead_code)]
-fn _ctx(e: anyhow::Error) -> anyhow::Error {
-    e.context("mailbox")
 }
