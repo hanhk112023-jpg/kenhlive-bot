@@ -29,18 +29,29 @@ log = logging.getLogger(__name__)
 
 API = "https://api.github.com/repos/{repo}/contents/{path}"
 RAW = "https://raw.githubusercontent.com/{repo}/{branch}/{path}"
+GIST_API = "https://api.github.com/gists/{gist}"
+GIST_RAW = "https://gist.githubusercontent.com/{repo}/{gist}/raw/{path}"
 
-INBOX = "webapp/inbox.json"
-RESULTS = "webapp/results.json"
+INBOX = "inbox.json"
+RESULTS = "results.json"
 
 
 class Mailbox:
-    """Read and write the two JSON files through the GitHub contents API."""
+    """Read and write the two JSON files through a GitHub gist.
 
-    def __init__(self, repo: str, branch: str = "main", token: str = "") -> None:
+    A gist, not a file in the repository: every finished job would otherwise
+    add a commit to the project's history. The raw URL of a gist needs no
+    token, so the Mini App can read the results over plain HTTPS while only
+    the writer holds a credential.
+    """
+
+    def __init__(self, repo: str, branch: str = "main", token: str = "",
+                 gist: str = "") -> None:
         self.repo = repo
         self.branch = branch
         self.token = token.strip()
+        self.gist = gist.strip()
+        self._files: dict[str, str] = {}
 
     # ------------------------------------------------------------------ helpers
     def _headers(self) -> dict[str, str]:
@@ -64,76 +75,84 @@ class Mailbox:
         return json.loads(raw) if raw.strip() else {}
 
     # -------------------------------------------------------------------- reads
-    def read(self, path: str) -> dict[str, Any]:
-        """Read a JSON file from the repository. Missing file reads as empty."""
-        url = API.format(repo=self.repo, path=urllib.parse.quote(path))
-        url += f"?ref={urllib.parse.quote(self.branch)}"
+    def _gist_payload(self, path: str) -> dict[str, Any]:
+        """The gist's current content for one file."""
+        if not self.gist:
+            return {}
+        url = GIST_API.format(gist=self.gist)
         try:
             payload = self._request("GET", url)
-        except urllib.error.HTTPError as exc:
-            if exc.code == 404:
-                return {}
-            log.warning("read %s failed: %s", path, exc)
+        except Exception as exc:  # noqa: BLE001 - a network hiccup is not fatal
+            log.warning("gist read failed: %s", exc)
             return {}
-        except Exception as exc:  # noqa: BLE001 - network hiccup, not fatal
-            log.warning("read %s failed: %s", path, exc)
+        files = payload.get("files") or {}
+        entry = files.get(path) or {}
+        content = entry.get("content")
+        if content is None and entry.get("raw_url"):
+            try:
+                request = urllib.request.Request(entry["raw_url"], headers={"Accept": "application/json"})
+                with urllib.request.urlopen(request, timeout=20) as response:
+                    content = response.read().decode("utf-8", "replace")
+            except Exception:  # noqa: BLE001
+                content = None
+        if not content:
             return {}
-
-        import base64
-
-        content = payload.get("content") or ""
-        if payload.get("encoding") == "base64":
-            content = base64.b64decode(content).decode("utf-8", "replace")
         try:
             data = json.loads(content)
         except json.JSONDecodeError:
             return {}
         return data if isinstance(data, dict) else {}
 
+    def read(self, path: str) -> dict[str, Any]:
+        """Read a JSON file. Missing file reads as empty."""
+        return self._gist_payload(path)
+
     def read_public(self, path: str) -> dict[str, Any]:
-        """Read a file over plain HTTPS, with no token. Used by the browser."""
-        url = RAW.format(repo=self.repo, branch=self.branch, path=path)
+        """Read a file over plain HTTPS, with no token. Used by the browser.
+
+        The gist API answers without a credential, and it returns the file
+        content inline, so the browser needs neither the raw URL nor a token.
+        """
+        if not self.gist:
+            return {}
+        url = GIST_API.format(gist=self.gist)
         url += f"?t={int(time.time())}"
         try:
-            request = urllib.request.Request(url, headers={"Accept": "application/json"})
+            request = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json"})
             with urllib.request.urlopen(request, timeout=20) as response:
-                raw = response.read().decode("utf-8", "replace")
-            data = json.loads(raw)
-            return data if isinstance(data, dict) else {}
+                payload = json.loads(response.read().decode("utf-8", "replace"))
         except Exception:  # noqa: BLE001 - the browser retries anyway
             return {}
+        entry = (payload.get("files") or {}).get(path) or {}
+        content = entry.get("content") or ""
+        if not content:
+            return {}
+        try:
+            data = json.loads(content)
+        except json.JSONDecodeError:
+            return {}
+        return data if isinstance(data, dict) else {}
 
     # ------------------------------------------------------------------- writes
     def write(self, path: str, data: dict[str, Any]) -> bool:
-        """Replace a JSON file in the repository. True when it landed."""
-        url = API.format(repo=self.repo, path=urllib.parse.quote(path))
-        body = json.dumps(data, ensure_ascii=False, indent=1, sort_keys=True).encode()
-        existing = {}
-        if self.token:
-            try:
-                existing = self._request(
-                    "GET", url + f"?ref={urllib.parse.quote(self.branch)}"
-                )
-            except Exception:  # noqa: BLE001 - the file may not exist yet
-                existing = {}
-        payload: dict[str, Any] = {
-            "message": f"cập nhật {path}",
-            "content": __import__("base64").b64encode(body).decode(),
-            "branch": self.branch,
+        """Replace one file in the gist. True when it landed."""
+        if not self.gist:
+            return False
+        url = GIST_API.format(gist=self.gist)
+        body = json.dumps(data, ensure_ascii=False, indent=1, sort_keys=True)
+        payload = {
+            "files": {path: {"content": body}},
         }
-        sha = existing.get("sha")
-        if sha:
-            payload["sha"] = sha
+        # A gist only accepts a PATCH on an existing file when the previous
+        # version is named; sending the content alone replaces it.
         try:
-            self._request("PUT", url, body=json.dumps(payload).encode())
+            self._request("PATCH", url, body=json.dumps(payload).encode())
             return True
         except urllib.error.HTTPError as exc:
-            # A concurrent writer changed the file between the read and the
-            # write; the caller retries.
-            log.warning("write %s failed: %s", path, exc)
+            log.warning("gist write failed: %s", exc)
             return False
         except Exception as exc:  # noqa: BLE001
-            log.warning("write %s failed: %s", path, exc)
+            log.warning("gist write failed: %s", exc)
             return False
 
     # --------------------------------------------------------------- operations

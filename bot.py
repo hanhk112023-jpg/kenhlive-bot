@@ -106,6 +106,7 @@ class Config:
     # outcome into webapp/results.json.
     mailbox_repo: str = ""
     mailbox_token: str = ""
+    mailbox_gist: str = ""
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -141,6 +142,7 @@ class Config:
             max_hops=max(1, int(os.environ.get("MAX_CHAIN_HOPS", "3"))),
             mailbox_repo=os.environ.get("MAILBOX_REPO", "").strip(),
             mailbox_token=os.environ.get("MAILBOX_TOKEN", "").strip(),
+            mailbox_gist=os.environ.get("MAILBOX_GIST", "").strip(),
         )
 
 
@@ -368,15 +370,15 @@ class App:
         # repository: the app writes webapp/inbox.json, the bot reads it and
         # writes the outcome to webapp/results.json.
         self._mailbox = (
-            Mailbox(cfg.mailbox_repo, token=cfg.mailbox_token)
-            if cfg.mailbox_repo and cfg.mailbox_token
+            Mailbox(cfg.mailbox_repo, token=cfg.mailbox_token, gist=cfg.mailbox_gist)
+            if cfg.mailbox_gist and cfg.mailbox_token
             else None
         )
         self._mailbox_seen: dict[str, float] = {}
         log.info(
-            "mailbox %s (repo=%r token=%s)",
+            "mailbox %s (gist=%r token=%s)",
             "on" if self._mailbox else "OFF",
-            cfg.mailbox_repo,
+            cfg.mailbox_gist,
             "yes" if cfg.mailbox_token else "no",
         )
 
@@ -478,6 +480,14 @@ class App:
                 "⚡ Mở <b>Mini App</b> để dán link và giải captcha ngay trong app.",
                 _webapp_buttons(self._webapp),
             )
+
+        if isinstance(message.get("web_app_data"), dict):
+            # The Mini App sent this link. It is handed to the mailbox so the
+            # same worker runs it, and the app finds the outcome under its own
+            # user id.
+            await self._submit_app_link(user_id, text)
+            return
+
         await self._submit_link(chat_id, user_id, text)
 
     async def _on_command(self, chat_id: int, user_id: int, text: str) -> None:
@@ -540,6 +550,23 @@ class App:
         match = support.lookup(url)
         note = f"{match.platforms[0]} · {match.engine}" if match.known else f"{match.host} · ngoài danh sách"
         await self._enqueue(chat_id, user_id, url, note=note)
+
+    async def _submit_app_link(self, user_id: int, url: str) -> None:
+        """Hand a Mini App link to the mailbox worker."""
+        if self._mailbox is None:
+            await self.tg.send_message(
+                user_id, "Mini App chưa sẵn sàng. Thử lại sau ít phút."
+            )
+            return
+        entry = await asyncio.to_thread(
+            self._mailbox.add_request, str(user_id), url
+        )
+        if not entry:
+            await self.tg.send_message(
+                user_id, "Chưa gửi được link. Thử lại sau ít phút."
+            )
+            return
+        log.info("app link from %s: %s", user_id, url)
 
     async def _enqueue(self, chat_id: int, user_id: int, url: str, note: str = "") -> None:
         if user_id in self._active:

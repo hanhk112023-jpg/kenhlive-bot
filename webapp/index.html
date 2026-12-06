@@ -109,8 +109,8 @@
   const $ = (id) => document.getElementById(id);
   const input = $('url'), go = $('go'), cards = $('cards'), empty = $('empty'), foot = $('foot'), count = $('count');
 
-  const REPO = 'hanhk112023-jpg/kenhlive-bot';
-  const RAW = 'https://raw.githubusercontent.com/' + REPO + '/main/webapp/';
+  const GIST = 'ceb0b82671900ca3fec70feffee99099';
+  const GIST_API = 'https://api.github.com/gists/' + GIST;
   const USER = (tg && tg.initDataUnsafe && tg.initDataUnsafe.user) || {};
   const KEY = String(USER.id || 'anon');
 
@@ -159,9 +159,12 @@
 
   async function poll() {
     try {
-      const res = await fetch(RAW + 'results.json?t=' + Date.now(), {cache: 'no-store'});
+      const res = await fetch(GIST_API + '?t=' + Date.now(), {cache: 'no-store'});
       if (!res.ok) return;
-      const data = await res.json();
+      const payload = await res.json();
+      const file = payload && payload.files && payload.files['results.json'];
+      if (!file || !file.content) return;
+      const data = JSON.parse(file.content);
       const entry = data && data[KEY];
       if (!entry) return;
       if (!current || current.id !== entry.id) {
@@ -185,23 +188,9 @@
     // the outcome into webapp/results.json.
     if (tg && tg.sendData) {
       tg.sendData(value);
-    } else {
-      // Outside Telegram the app falls back to the bot's public mailbox.
-      submitDirect(value);
     }
     show({url: value}, 'working');
     foot.textContent = 'Đang xử lý…';
-  }
-
-  async function submitDirect(url) {
-    try {
-      const res = await fetch(RAW + 'inbox.json', {cache: 'no-store'});
-      const data = res.ok ? await res.json() : {};
-      const next = Object.assign({}, data);
-      next[KEY] = {url: url, ts: Math.floor(Date.now() / 1000),
-                   id: KEY + '-' + Date.now()};
-      await fetch(RAW + 'inbox.json', {method: 'PUT', body: JSON.stringify(next)});
-    } catch (e) { /* the bot will not see it; the foot line says so */ }
   }
 
   go.addEventListener('click', run);
