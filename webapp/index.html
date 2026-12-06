@@ -3,106 +3,149 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0f1115">
-<title>Vnbypass · Mini App</title>
+<meta name="theme-color" content="#101216">
+<title>Vnbypass Mini App</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
   :root{
-    --bg:#0f1115; --card:#181b22; --line:#262b35; --fg:#e8ebf0;
-    --muted:#8b93a3; --accent:#ff4d6d; --ok:#3ddc84; --mono:ui-monospace,SFMono-Regular,Menlo,monospace;
+    --bg:#101216; --panel:#181b21; --line:#272b33; --fg:#e9ecf1;
+    --muted:#8b93a1; --accent:#ff4d6d; --ok:#3ddc84; --warn:#ffb020;
+    --mono:ui-monospace,SFMono-Regular,Menlo,monospace;
+    --safe-top:env(safe-area-inset-top,0px); --safe-bottom:env(safe-area-inset-bottom,0px);
   }
-  *{box-sizing:border-box}
-  body{margin:0;padding:18px 16px 40px;background:var(--bg);color:var(--fg);
-       font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
-  .wrap{max-width:560px;margin:0 auto}
-  h1{font-size:20px;margin:0 0 4px;display:flex;align-items:center;gap:8px}
-  .sub{color:var(--muted);font-size:13px;margin:0 0 18px}
-  .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:14px}
-  label{display:block;font-size:12px;color:var(--muted);margin-bottom:7px;text-transform:uppercase;letter-spacing:.06em}
-  input{width:100%;padding:13px 14px;border-radius:11px;border:1px solid var(--line);
-        background:#11141a;color:var(--fg);font:14px var(--mono);outline:none}
-  input:focus{border-color:var(--accent)}
-  button{width:100%;margin-top:12px;padding:14px;border:0;border-radius:11px;
-         background:var(--accent);color:#fff;font-weight:600;font-size:15px;cursor:pointer}
-  button:disabled{opacity:.45;cursor:default}
-  .hint{font-size:12px;color:var(--muted);margin-top:10px}
-  .row{display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-bottom:1px solid var(--line);font-size:14px}
-  .row:last-child{border-bottom:0}
-  .row span:first-child{color:var(--muted)}
-  .mono{font-family:var(--mono);word-break:break-all}
-  .ok{color:var(--ok)}
-  .hidden{display:none}
-  .spin{display:inline-block;width:12px;height:12px;border:2px solid var(--muted);
-        border-top-color:var(--accent);border-radius:50%;animation:s 1s linear infinite;vertical-align:-2px;margin-right:7px}
-  @keyframes s{to{transform:rotate(360deg)}}
-  .pill{display:inline-block;padding:3px 9px;border-radius:20px;background:#222733;color:var(--muted);font-size:12px;margin:2px 4px 2px 0}
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{height:100%}
+  body{margin:0;background:var(--bg);color:var(--fg);
+       font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+       display:flex;flex-direction:column;overflow:hidden}
+  .appbar{flex:0 0 auto;padding:calc(var(--safe-top) + 10px) 14px 10px;
+          background:var(--bg);border-bottom:1px solid var(--line)}
+  .title{font-size:15px;font-weight:650;display:flex;align-items:center;gap:8px}
+  .title .dot{width:7px;height:7px;border-radius:50%;background:var(--accent);
+              box-shadow:0 0 0 0 rgba(255,77,109,.6);animation:p 1.8s infinite}
+  @keyframes p{70%{box-shadow:0 0 0 7px rgba(255,77,109,0)}100%{box-shadow:0 0 0 0 rgba(255,77,109,0)}}
+  .title .state{font-size:12px;color:var(--muted);font-weight:400;margin-left:auto}
+  .bar{display:flex;gap:8px;margin-top:10px}
+  .bar input{flex:1;min-width:0;padding:11px 13px;border-radius:11px;border:1px solid var(--line);
+              background:#0c0e12;color:var(--fg);font:13px var(--mono);outline:none}
+  .bar input:focus{border-color:var(--accent)}
+  .bar button{padding:0 16px;border:0;border-radius:11px;background:var(--accent);
+               color:#fff;font-weight:650;font-size:14px;cursor:pointer}
+  .bar button:disabled{opacity:.4}
+  .chips{display:flex;gap:6px;overflow-x:auto;margin-top:9px;padding-bottom:2px;
+         scrollbar-width:none}
+  .chips::-webkit-scrollbar{display:none}
+  .chips span{flex:0 0 auto;padding:5px 10px;border-radius:20px;background:#1e222a;
+              color:var(--muted);font-size:12px;cursor:pointer}
+  .chips span:hover{color:var(--fg)}
+  .stage{flex:1 1 auto;position:relative;min-height:0}
+  .stage iframe{width:100%;height:100%;border:0;background:#fff;display:block}
+  .note{flex:0 0 auto;padding:8px 14px calc(var(--safe-bottom) + 8px);background:var(--bg);
+        border-top:1px solid var(--line);font-size:12px;color:var(--muted);
+        display:flex;align-items:center;gap:8px}
+  .note b{color:var(--fg);font-weight:600}
   @media (prefers-color-scheme:light){
-    :root{--bg:#f5f6f8;--card:#fff;--line:#e2e5ea;--fg:#15181d;--muted:#667085}
-    input{background:#fafbfc}
+    :root{--bg:#f2f4f7;--panel:#fff;--line:#e3e6ec;--fg:#12151a;--muted:#667085}
+    .bar input{background:#fff}
+    .chips span{background:#e8ebf0}
   }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <h1>⚡ Vnbypass</h1>
-  <p class="sub">Gửi link — bot sẽ xử lý và trả kết quả trong chat.</p>
-
-  <div class="card">
-    <label for="url">Link cần vượt</label>
-    <input id="url" type="text" placeholder="https://link4m.org/go/…" autocomplete="off" autocapitalize="off" spellcheck="false">
-    <button id="go">Gửi cho bot</button>
-    <div class="hint">Captcha do bot xử lý. Kết quả hiện ngay trong khung chat.</div>
+  <div class="appbar">
+    <div class="title">
+      <span class="dot" id="dot"></span>
+      <span>Vnbypass</span>
+      <span class="state" id="state">sẵn sàng</span>
+    </div>
+    <div class="bar">
+      <input id="url" type="text" placeholder="https://link4m.org/go/…" autocomplete="off"
+             autocapitalize="off" spellcheck="false">
+      <button id="go">Vượt</button>
+    </div>
+    <div class="chips" id="chips"></div>
   </div>
 
-  <div class="card hidden" id="wait">
-    <span class="spin"></span>Đã gửi. Đang chờ bot trong chat…
-    <div class="hint">Xem tin nhắn tiến trình của bot để theo dõi. Bấm “Gửi cho bot” lần khác nếu muốn chạy link mới.</div>
+  <div class="stage">
+    <iframe id="frame" src="https://vnbypass.com/" title="vnbypass"></iframe>
   </div>
 
-  <div class="card" id="sites">
-    <label>Nền tảng thường gặp</label>
-    <div id="chips"></div>
+  <div class="note" id="note">
+    <span>Bấm vào ô <b>Cloudflare</b> trên trang để xác minh. Captcha và kết quả hiện ngay ở đó.</span>
   </div>
-</div>
 
 <script>
 (function () {
   'use strict';
   const tg = window.Telegram.WebApp;
-  tg.ready();
-  tg.expand();
+  if (tg) { tg.ready(); tg.expand(); }
 
   const $ = (id) => document.getElementById(id);
-  const link = $('url'), go = $('go'), wait = $('wait');
+  const frame = $('frame'), input = $('url'), go = $('go'), state = $('state'), note = $('note');
 
-  const COMMON = [
-    'link4m.org', 'linkvertise.com', 'lootlabs.gg', 'rekonise.com',
-    'layma.net', 'cuty.io', 'adshrink.it', 'sitetop.net'
-  ];
-  $('chips').innerHTML = COMMON.map((d) =>
-    '<span class="pill">' + d + '</span>').join('');
+  const COMMON = ['link4m.org','linkvertise.com','lootlabs.gg','rekonise.com','layma.net',
+                  'cuty.io','adshrink.it','sitetop.net','boostylink.com','short.gy'];
+  $('chips').innerHTML = COMMON.map((d) => '<span data-host="' + d + '">' + d + '</span>').join('');
+  $('chips').addEventListener('click', (e) => {
+    const host = e.target && e.target.dataset && e.target.dataset.host;
+    if (host) { input.value = 'https://' + host + '/'; input.focus(); }
+  });
 
-  function submit() {
-    const value = link.value.trim();
-    if (!value) { link.focus(); return; }
-    // sendData closes the Web App and delivers the text to the bot as
-    // message.web_app_data, which bot.py handles like a normal link.
-    tg.sendData(value);
-    go.disabled = true;
-    wait.classList.remove('hidden');
-    link.value = '';
+  function setState(text, tone) {
+    state.textContent = text;
+    state.style.color = tone === 'ok' ? 'var(--ok)' : tone === 'warn' ? 'var(--warn)' : '';
   }
 
-  go.addEventListener('click', submit);
-  link.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+  function load(url) {
+    // The page prefills its input from ?url=, then the user hits "Bypass link"
+    // inside the frame. Everything after that - the Turnstile token, the API
+    // calls, the captcha round-trip - happens on vnbypass.com itself, which is
+    // the only origin the API accepts.
+    const target = url.trim()
+      ? 'https://vnbypass.com/?url=' + encodeURIComponent(url.trim())
+      : 'https://vnbypass.com/';
+    frame.src = target;
+    setState('đang mở trang');
+    note.innerHTML = '<span>Bấm vào ô <b>Cloudflare</b> trên trang để xác minh. Captcha và kết quả hiện ngay ở đó.</span>';
+  }
 
-  // Restore the last link if the user reopens the app.
+  function run() {
+    const value = input.value.trim();
+    if (!value) { input.focus(); return; }
+    go.disabled = true;
+    setState('đang xử lý');
+    load(value);
+    setTimeout(function () { go.disabled = false; }, 1200);
+  }
+
+  go.addEventListener('click', run);
+  input.addEventListener('keydown', function (e) { if (e.key === 'Enter') run(); });
+
+  // The frame reports its own state through postMessage when it can; the
+  // visible state still updates on every load so the app never looks stuck.
+  frame.addEventListener('load', function () {
+    setState('sẵn sàng');
+    go.disabled = false;
+  });
+
+  window.addEventListener('message', function (ev) {
+    const data = ev && ev.data;
+    if (!data || typeof data !== 'object') return;
+    if (data.type === 'vnbypass-state') {
+      if (data.state) setState(data.state, data.tone);
+      if (data.note) note.innerHTML = '<span>' + data.note + '</span>';
+    }
+    if (data.type === 'vnbypass-result' && data.result) {
+      setState('xong', 'ok');
+    }
+  });
+
   try {
     const last = localStorage.getItem('vn_miniapp_last');
-    if (last && !link.value) link.value = last;
+    if (last) input.value = last;
   } catch (e) {}
-  link.addEventListener('input', () => {
-    try { localStorage.setItem('vn_miniapp_last', link.value); } catch (e) {}
+  input.addEventListener('input', function () {
+    try { localStorage.setItem('vn_miniapp_last', input.value); } catch (e) {}
   });
 })();
 </script>
