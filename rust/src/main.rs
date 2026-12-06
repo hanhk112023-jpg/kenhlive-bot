@@ -437,9 +437,9 @@ impl App {
         let worker = Arc::new(Worker::new(
             std::env::var("WORKER_PATH").unwrap_or_else(|_| "tools/camoufox_worker.py".to_string()),
         ));
-        let mailbox = if !cfg.mailbox_gist.is_empty() && !cfg.mailbox_token.is_empty() {
+        let mailbox = if !cfg.mailbox_repo.is_empty() && !cfg.mailbox_token.is_empty() {
             Some(Arc::new(Mailbox::new(
-                cfg.mailbox_gist.clone(),
+                cfg.mailbox_repo.clone(),
                 cfg.mailbox_token.clone(),
             )))
         } else {
@@ -1021,7 +1021,7 @@ impl App {
     async fn mailbox_loop(self: Arc<Self>) {
         let Some(mb) = self.mailbox.clone() else { return };
         let mut seen: HashMap<String, Instant> = HashMap::new();
-        eprintln!("[vnbot] mailbox polling {}", self.cfg.mailbox_gist);
+        eprintln!("[vnbot] mailbox polling {}", self.cfg.mailbox_repo);
         loop {
             let inbox = mb.read(INBOX).await;
             if !inbox.is_empty() {

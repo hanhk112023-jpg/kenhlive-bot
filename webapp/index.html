@@ -243,8 +243,7 @@
   const KEY = String(USER.id || 'anon');
   if (USER.first_name) $('who').textContent = USER.first_name;
 
-  const GIST = 'ceb0b82671900ca3fec70feffee99099';
-  const GIST_API = 'https://api.github.com/gists/' + GIST;
+  const RESULTS_URL = 'https://raw.githubusercontent.com/hanhk112023-jpg/kenhlive-bot/main/webapp/results.json';
 
   const SVG = {
     check: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>',
@@ -486,12 +485,9 @@
   async function poll() {
     if (!pending && !lastEntryId) return;
     try {
-      const res = await fetch(GIST_API + '?t=' + Date.now(), {cache: 'no-store'});
+      const res = await fetch(RESULTS_URL + '?t=' + Date.now(), {cache: 'no-store'});
       if (!res.ok) return;
-      const payload = await res.json();
-      const file = payload && payload.files && payload.files['results.json'];
-      if (!file || !file.content) return;
-      const data = JSON.parse(file.content);
+      const data = await res.json();
       const entry = data && data[KEY];
       if (!entry) return;
       const stamp = entry.id || (entry.ts ? String(entry.ts) : '');
