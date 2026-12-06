@@ -739,7 +739,16 @@ class App:
     # back as a plain error rather than an exception. Both are worth another
     # page, so the hop gets three tries before the user sees a failure.
     MAX_HOP_ATTEMPTS = 3
-    RETRYABLE = ("Browser verification failed", "turnstile", "Invalid or expired request session")
+    RETRYABLE = (
+        "Browser verification failed",
+        "turnstile",
+        "Invalid or expired request session",
+        # The upstream site ran out of time on its own. A fresh page and a
+        # fresh token usually get another attempt through.
+        "quá thời gian",
+        "Timeout",
+        "timeout",
+    )
 
     async def _run_hop(self, job: Job, url: str, progress: Progress,
                        on_captcha: bool = True) -> Result | None:
