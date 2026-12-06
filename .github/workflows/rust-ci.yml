@@ -1,0 +1,43 @@
+name: Rust CI
+
+# Compiles and unit-tests the Rust bot. The browser worker is Python and is
+# exercised by the Diagnose workflow instead.
+on:
+  push:
+    paths:
+      - 'rust/**'
+      - 'tools/camoufox_worker.py'
+      - '.github/workflows/rust-ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-ci
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: rust-${{ hashFiles('rust/Cargo.toml') }}
+          restore-keys: |
+            rust-
+
+      - name: Build and test
+        run: cargo test --manifest-path rust/Cargo.toml
+
+      - name: Python worker syntax
+        run: python3 -m py_compile tools/camoufox_worker.py

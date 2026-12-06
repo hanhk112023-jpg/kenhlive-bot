@@ -57,6 +57,23 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python -m camoufox fetch
 
+      - name: Build the Rust bot
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: rust-${{ hashFiles('rust/Cargo.toml') }}
+          restore-keys: |
+            rust-
+
+      - name: Compile the Rust bot
+        run: cargo build --release --manifest-path rust/Cargo.toml
+
       - name: Pin challenge host to IPv4 and block popunder ad hosts
         run: sudo python -m vnbypass.hosts
 
@@ -80,4 +97,7 @@ jobs:
           MAILBOX_GIST: ${{ vars.MAILBOX_GIST }}
         # Headful under Xvfb: a headless page reports visibilityState "hidden",
         # which Turnstile treats as a bot signal.
-        run: xvfb-run -a python bot.py
+        # The Rust binary owns Telegram, the queue and the mailbox; the
+        # camoufox browser itself stays in tools/camoufox_worker.py, which
+        # the binary drives over pipes.
+        run: xvfb-run -a ./rust/target/release/vnbypass-bot

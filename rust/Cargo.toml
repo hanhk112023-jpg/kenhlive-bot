@@ -1,0 +1,17 @@
+[package]
+name = "vnbypass-bot"
+version = "2.0.0"
+edition = "2021"
+description = "Telegram front end for the vnbypass API. Browser solving stays in the Python camoufox worker; everything else is Rust."
+license = "MIT"
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+base64 = "0.22"
+
+[profile.release]
+strip = true
