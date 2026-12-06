@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from vnbypass import hosts, support, system
-from vnbypass.mailbox import Mailbox
+from vnbypass.mailbox import INBOX, RESULTS, Mailbox
 from vnbypass.client import BypassError, Client, ClientConfig, RateLimited, Result, proxy_from_url
 from vnbypass.tg import Conflict, Telegram, TelegramError
 
@@ -367,8 +367,8 @@ class App:
         self._greeted: dict[int, bool] = {}
         # The Mini App cannot reach the vnbypass API from its own origin, so
         # the bot is the one that does the work. They pass links through the
-        # repository: the app writes webapp/inbox.json, the bot reads it and
-        # writes the outcome to webapp/results.json.
+        # gist: the app writes the inbox, the bot reads it and writes the
+        # outcome to the results file.
         self._mailbox = (
             Mailbox(cfg.mailbox_repo, token=cfg.mailbox_token, gist=cfg.mailbox_gist)
             if cfg.mailbox_gist and cfg.mailbox_token
@@ -593,16 +593,16 @@ class App:
     async def _mailbox_poll(self) -> None:
         """Pick up links the Mini App left in the inbox and run them.
 
-        The app writes one entry per user into webapp/inbox.json. Each entry
-        is run through the same bypass the Telegram path uses, and the outcome
-        goes back into webapp/results.json, which the app polls over plain
+        The app writes one entry per user into the inbox file. Each entry is
+        run through the same bypass the Telegram path uses, and the outcome
+        goes back into the results file, which the app polls over plain
         HTTPS. Nothing secret reaches the browser.
         """
         assert self._mailbox is not None
         log.info("mailbox polling %s", self.cfg.mailbox_repo)
         while not self.stop.is_set():
             try:
-                inbox = await asyncio.to_thread(self._mailbox.read, "webapp/inbox.json")
+                inbox = await asyncio.to_thread(self._mailbox.read, INBOX)
             except Exception as exc:  # noqa: BLE001 - a mailbox hiccup is not fatal
                 log.warning("mailbox read failed: %s", exc)
                 inbox = {}

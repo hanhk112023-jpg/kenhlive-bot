@@ -8,8 +8,8 @@ back.
 The two sides never talk to each other directly. Both use the repository as a
 mailbox, through the GitHub contents API:
 
-    webapp/inbox.json     app -> bot,  one entry per request
-    webapp/results.json   bot -> app,  one entry per finished job
+    inbox.json     app -> bot,  one entry per request
+    results.json   bot -> app,  one entry per finished job
 
 Nothing secret reaches the browser. The app reads results.json over plain
 public raw.githubusercontent.com, so it needs no token at all; only the writers
