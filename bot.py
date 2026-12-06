@@ -373,6 +373,12 @@ class App:
             else None
         )
         self._mailbox_seen: dict[str, float] = {}
+        log.info(
+            "mailbox %s (repo=%r token=%s)",
+            "on" if self._mailbox else "OFF",
+            cfg.mailbox_repo,
+            "yes" if cfg.mailbox_token else "no",
+        )
 
     # ------------------------------------------------------------------- runtime
     async def run(self) -> None:
