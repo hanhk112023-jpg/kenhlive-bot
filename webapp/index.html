@@ -503,16 +503,21 @@
   }
 
   /* ---------------- restore ---------------- */
+  // Older builds refilled the input from storage; clear those keys so the
+  // field always opens empty. A still-running job resumes its progress card
+  // only — the input itself is never prefilled.
+  try { localStorage.removeItem('vn_miniapp_last'); } catch (e) {}
   try {
     const raw = localStorage.getItem('vn_pending');
     if (raw) {
       const saved = JSON.parse(raw);
       if (saved && saved.url && Date.now() - (saved.ts || 0) < 15 * 60 * 1000) {
         pending = saved;
-        input.value = saved.url;
         startProgress(saved.url);
         goBtn.disabled = true;
         goText.textContent = 'Đang chờ kết quả…';
+      } else {
+        localStorage.removeItem('vn_pending');
       }
     }
   } catch (e) {}
