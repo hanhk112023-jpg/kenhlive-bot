@@ -65,8 +65,10 @@ impl Mailbox {
                 return None;
             }
         };
-        if !resp.status().is_success() {
-            eprintln!("[vnbot] gist read HTTP {}", resp.status());
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            eprintln!("[vnbot] gist read HTTP {status}: {}", body.chars().take(300).collect::<String>());
             return None;
         }
         let payload: Value = match resp.json().await {
