@@ -573,6 +573,8 @@ class App:
             except Exception as exc:  # noqa: BLE001 - a mailbox hiccup is not fatal
                 log.warning("mailbox read failed: %s", exc)
                 inbox = {}
+            if inbox:
+                log.info("mailbox has %d entr%s", len(inbox), "y" if len(inbox) == 1 else "ies")
 
             for key, entry in list(inbox.items()):
                 if not isinstance(entry, dict):
@@ -931,13 +933,15 @@ class App:
         return "\n".join(lines)
 
     def _ping_text(self) -> str:
+        mailbox = "bật" if self._mailbox else "tắt"
+        extra = f"\n📮 mailbox {mailbox} · webapp {self._webapp or 'chưa có'}"
         return system.report(
             bot_uptime=time.time() - self._started,
             backend=self.client.cfg.backend if self.client else "?",
             headless=str(self.client.cfg.headless) if self.client else "?",
             queue=f"{self.queue.qsize()}/{self.cfg.queue_size}",
             done=self._jobs_done,
-        )
+        ) + extra
 
     def _status_text(self) -> str:
         uptime = int(time.time() - self._started)
