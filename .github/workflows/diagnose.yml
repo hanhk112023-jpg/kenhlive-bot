@@ -88,6 +88,8 @@ jobs:
           print('ok:', d.get('ok'))
           for c in d.get('result', []):
               print(f"  /{c['command']:<10} {c['description']}")
+          mb = json.load(urllib.request.urlopen(f'https://api.telegram.org/bot{token}/getChatMenuButton', timeout=20))
+          print('menuButton:', mb.get('result'))
           u = f'https://api.telegram.org/bot{token}/getMyShortDescription'
           print('short:', json.load(urllib.request.urlopen(u, timeout=20)).get('result',{}).get('short_description'))
           PY
