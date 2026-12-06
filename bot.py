@@ -11,6 +11,7 @@ import asyncio
 import html
 import logging
 import os
+import pathlib
 import signal
 import sys
 import time
@@ -24,7 +25,21 @@ from vnbypass.tg import Conflict, Telegram, TelegramError
 log = logging.getLogger("vnbot")
 
 SUPPORTED_URL = "https://vnbypass.com/supported"
-WEBAPP_URL = os.environ.get("WEBAPP_URL", "https://hanhk112023-jpg.github.io/kenhlive-bot/").strip()
+def _webapp_url() -> str:
+    """Where the Mini App is served from.
+
+    The tunnel's hostname changes on every restart, so it is written into the
+    repository by the machine that runs the tunnel. The environment variable
+    wins when it is set, which is how the workflow overrides it.
+    """
+    env = os.environ.get("WEBAPP_URL", "").strip()
+    if env:
+        return env
+    try:
+        text = (pathlib.Path(__file__).resolve().parent / "webapp" / "URL").read_text()
+        return text.strip()
+    except OSError:
+        return ""
 
 # Types the web UI renders but a Telegram chat cannot: coordinate picking and
 # embedded reCAPTCHA widgets. These are skipped, which makes the server issue a
@@ -824,7 +839,12 @@ async def main() -> int:
         await tg.set_commands(list(COMMANDS))
         await tg.set_short_description(SHORT_DESCRIPTION)
         await tg.set_description(DESCRIPTION)
-        await tg.set_chat_menu_button(WEBAPP_URL)
+        webapp = _webapp_url()
+        if webapp:
+            await tg.set_chat_menu_button(webapp)
+            log.info("web app menu button -> %s", webapp)
+        else:
+            log.warning("no web app URL known; the menu button was not set")
         log.info("registered %d commands and the web app menu button", len(COMMANDS))
     except TelegramError as exc:
         log.warning("could not register commands: %s", exc)
