@@ -60,6 +60,11 @@ jobs:
           CAMOUFOX_HEADLESS: virtual
         run: xvfb-run -a python tools/sitekey_check.py https://vnbypass.com || true
 
+      - name: Probe the sitekey across iframe boundaries
+        env:
+          CAMOUFOX_HEADLESS: virtual
+        run: xvfb-run -a python tools/iframe_sitekey_check.py || true
+
       - name: Probe the sitekey on the requested origin
         env:
           CAMOUFOX_HEADLESS: virtual
