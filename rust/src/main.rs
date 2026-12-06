@@ -10,14 +10,14 @@ mod support;
 mod tg;
 mod worker;
 
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use mailbox::{Mailbox, INBOX};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use support::Support;
 use tg::Telegram;
 use tokio::sync::{mpsc, oneshot, Mutex};
@@ -426,6 +426,7 @@ struct App {
     jobs_done: Arc<AtomicU64>,
     started: Instant,
     queue_tx: mpsc::Sender<Job>,
+    queue_len: Arc<AtomicUsize>,
     current: Arc<Mutex<Option<String>>>,
 }
 
@@ -459,6 +460,7 @@ impl App {
             jobs_done: Arc::new(AtomicU64::new(0)),
             started: Instant::now(),
             queue_tx: tx,
+            queue_len: Arc::new(AtomicUsize::new(0)),
             current: Arc::new(Mutex::new(None)),
         });
         (app, rx)
@@ -903,7 +905,7 @@ impl App {
     }
 
     fn queue_len(&self) -> usize {
-        self.queue_tx.capacity() - self.queue_tx.available_permits()
+        self.queue_len.load(Ordering::SeqCst)
     }
 
     fn status_text(&self) -> String {
@@ -970,6 +972,7 @@ impl App {
         };
         match self.queue_tx.try_send(job) {
             Ok(()) => {
+                self.queue_len.fetch_add(1, Ordering::SeqCst);
                 let position = self.queue_len();
                 if position > 1 || self.busy.load(Ordering::SeqCst) {
                     let _ = self.tg.send_message(chat_id, &format!("Đã xếp hàng (vị trí {position}) · {note}"), None).await;
@@ -998,6 +1001,7 @@ impl App {
     // ------------------------------------------------------------- loops
     async fn job_loop(self: Arc<Self>, mut rx: mpsc::Receiver<Job>) {
         while let Some(job) = rx.recv().await {
+            self.queue_len.fetch_sub(1, Ordering::SeqCst);
             self.busy.store(true, Ordering::SeqCst);
             if let Source::Chat { user_id, .. } = job.source {
                 self.active.lock().await.insert(user_id);
@@ -1301,7 +1305,7 @@ fn ensure_hosts() {
     let mut v4: Vec<String> = Vec::new();
     for addr in addrs {
         if let std::net::SocketAddr::V6(v6) = addr {
-            let value = u128::from(v6.ip());
+            let value = u128::from(*v6.ip());
             if value >> 32 != 0 {
                 let low = (value & 0xFFFF_FFFF) as u32;
                 v4.push(format!(
