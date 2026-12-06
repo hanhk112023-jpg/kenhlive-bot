@@ -18,6 +18,22 @@ async def main():
     await page.evaluate("(v) => { window.__VN_TEST__ = v; }", S)
     out = await c._eval_main("() => ({msg: window.__VN_TEST__ || ''})")
     print("via _eval_main:", repr(out))
+    # Read the raw bytes of an API response from inside the page.
+    raw = await page.evaluate("""async () => {
+      const res = await fetch('/api/web/bypass', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({e: 'x'}),
+      });
+      const buf = new Uint8Array(await res.clone().arrayBuffer());
+      return {
+        contentType: res.headers.get('content-type'),
+        bytes: Array.from(buf.slice(0, 40)),
+        text: (await res.text()).slice(0, 80),
+        json: (await res.clone().json()).message,
+      };
+    }""")
+    print("raw response:", raw)
     await c.close()
 
 asyncio.run(main())
