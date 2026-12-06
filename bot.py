@@ -153,6 +153,7 @@ class _NullProgress:
     max_hops = 1
     chain: list[str] = []
     started = 0.0
+    on_stage = None
 
     async def start(self, url: str, note: str = "") -> None:
         return None
@@ -161,9 +162,13 @@ class _NullProgress:
         return None
 
     async def update(self, stage: str, detail: dict[str, Any]) -> None:
+        if self.on_stage:
+            self.on_stage(stage, detail)
         return None
 
     async def note(self, text: str) -> None:
+        if self.on_stage:
+            self.on_stage("note", {"text": text})
         return None
 
     async def finish(self, text: str, markup: dict | None = None) -> None:
@@ -639,7 +644,13 @@ class App:
         log.info("mailbox job %s: %s", key, url)
         self._busy = True
         try:
-            result = await self._run_hop(Job(0, 0, url, time.time()), url, _NullProgress())
+            progress = _NullProgress()
+            progress.on_stage = lambda stage, detail: log.info(
+                "app job %s: %s %s", key, stage, detail if stage == "note" else ""
+            )
+            result = await self._run_hop(
+                Job(0, 0, url, time.time()), url, progress, on_captcha=False
+            )
             payload: dict[str, Any] = {
                 "status": result.status,
                 "url": url,
@@ -730,7 +741,8 @@ class App:
     MAX_HOP_ATTEMPTS = 3
     RETRYABLE = ("Browser verification failed", "turnstile", "Invalid or expired request session")
 
-    async def _run_hop(self, job: Job, url: str, progress: Progress) -> Result | None:
+    async def _run_hop(self, job: Job, url: str, progress: Progress,
+                       on_captcha: bool = True) -> Result | None:
         """One bypass attempt, retried on the failures that a fresh page fixes.
 
         A transport failure comes back as an error Result rather than None so
@@ -740,9 +752,13 @@ class App:
         for attempt in range(self.MAX_HOP_ATTEMPTS):
             await self._throttle()
             try:
+                handler = (
+                    (lambda captcha: self._ask_captcha(job.chat_id, job.user_id, captcha))
+                    if on_captcha else None
+                )
                 result = await self.client.bypass(
                     url,
-                    on_captcha=lambda captcha: self._ask_captcha(job.chat_id, job.user_id, captcha),
+                    on_captcha=handler,
                     on_progress=progress.update,
                 )
             except RateLimited as exc:
