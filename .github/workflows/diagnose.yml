@@ -94,11 +94,6 @@ jobs:
           print('short:', json.load(urllib.request.urlopen(u, timeout=20)).get('result',{}).get('short_description'))
           PY
 
-      - name: Encoding test
-        env:
-          CAMOUFOX_HEADLESS: virtual
-        run: xvfb-run -a python tools/enc_test.py || true
-
       - name: Diagnose
         env:
           PROXY_URL: ${{ secrets.PROXY_URL }}

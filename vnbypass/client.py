@@ -709,11 +709,30 @@ async def _emit(handler: ProgressHandler | None, stage: str, **detail: Any) -> N
         log.debug("progress handler failed: %s", exc)
 
 
+def _fix_mojibake(text: str) -> str:
+    """Undo a double-encoded UTF-8 string.
+
+    The server stores some Vietnamese messages already mangled: it wrote
+    UTF-8 bytes as if they were Latin-1 and encoded the result again, so
+    "Phiên giải" arrives as "PhiÃªn giáº£i". One round of
+    encode('latin-1').decode('utf-8') puts it back. It only applies when the
+    text really is mangled, so ordinary ASCII and intact Vietnamese are left
+    alone.
+    """
+    if not text or "Ã" not in text and "Æ" not in text and "Ð" not in text:
+        return text
+    try:
+        repaired = text.encode("latin-1").decode("utf-8")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return text
+    return repaired if repaired else text
+
+
 def _from_payload(payload: dict[str, Any]) -> Result:
     return Result(
         status=payload.get("status", "error"),
         result=payload.get("result", "") or "",
-        message=payload.get("message", "") or "",
+        message=_fix_mojibake(payload.get("message", "") or ""),
         elapsed=payload.get("time", "0.00") or "0.00",
         supported_url=payload.get("supportedUrl", "") or "",
         engine=payload.get("engine", "") or "",
