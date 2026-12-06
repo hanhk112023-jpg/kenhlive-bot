@@ -653,15 +653,18 @@ class App:
             else:
                 payload["message"] = result.message or "không bypass được"
                 payload["supportedUrl"] = result.supported_url
-            await asyncio.to_thread(self._mailbox.set_result, key, payload)
-            log.info("mailbox job %s done: %s", key, payload.get("status"))
+            written = await asyncio.to_thread(self._mailbox.set_result, key, payload)
+            log.info("mailbox job %s done: %s (written=%s)", key, payload.get("status"), written)
         except Exception as exc:  # noqa: BLE001 - one bad job must not stop the poll
             log.exception("mailbox job failed")
-            await asyncio.to_thread(
-                self._mailbox.set_result,
-                key,
-                {"status": "error", "url": url, "message": f"lỗi nội bộ: {exc}"[:200]},
-            )
+            try:
+                await asyncio.to_thread(
+                    self._mailbox.set_result,
+                    key,
+                    {"status": "error", "url": url, "message": f"lỗi nội bộ: {exc}"[:200]},
+                )
+            except Exception:  # noqa: BLE001 - the failure is already logged
+                log.exception("could not publish the failure")
         finally:
             self._busy = False
 
