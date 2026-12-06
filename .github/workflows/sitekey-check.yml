@@ -1,0 +1,66 @@
+name: Sitekey check
+
+# Answers one question with a real browser: can the Turnstile sitekey be used
+# on a domain other than vnbypass.com? If yes, the Telegram Mini App can mint
+# its own tokens and the server needs no browser at all. If no (error 110200),
+# the sitekey is pinned to vnbypass.com and only the bot can do the solve.
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Origin để thử (bỏ trống = example.com)"
+        required: false
+        default: "https://example.com"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sitekey-check
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/camoufox
+          key: camoufox-${{ runner.os }}-${{ hashFiles('requirements.txt') }}
+
+      - name: Install python deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Install system deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb
+          sudo env "PATH=$PATH" python -m playwright install-deps firefox
+          python -m playwright install firefox
+
+      - name: Fetch camoufox build
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python -m camoufox fetch
+
+      - name: Pin challenge host to IPv4 and block popunder ad hosts
+        run: sudo python -m vnbypass.hosts
+
+      - name: Probe the sitekey on vnbypass.com (control)
+        env:
+          CAMOUFOX_HEADLESS: virtual
+        run: xvfb-run -a python tools/sitekey_check.py https://vnbypass.com || true
+
+      - name: Probe the sitekey on the requested origin
+        env:
+          CAMOUFOX_HEADLESS: virtual
+        run: xvfb-run -a python tools/sitekey_check.py "${{ inputs.target || 'https://example.com' }}" || true
