@@ -19,7 +19,7 @@ async def main():
     out = await c._eval_main("() => ({msg: window.__VN_TEST__ || ''})")
     print("via _eval_main:", repr(out))
     # Read the raw bytes of an API response from inside the page.
-    raw = await page.evaluate("""async () => {
+    raw = await c._eval_main("""async () => {
       const res = await fetch('/api/web/bypass', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
@@ -28,9 +28,8 @@ async def main():
       const buf = new Uint8Array(await res.clone().arrayBuffer());
       return {
         contentType: res.headers.get('content-type'),
-        bytes: Array.from(buf.slice(0, 40)),
-        text: (await res.text()).slice(0, 80),
-        json: (await res.clone().json()).message,
+        firstBytes: Array.from(buf.slice(0, 24)),
+        text: (await res.clone().text()).slice(0, 90),
       };
     }""")
     print("raw response:", raw)
