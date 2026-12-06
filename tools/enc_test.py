@@ -1,5 +1,5 @@
 import asyncio, json, os, pathlib, sys
-sys.path.insert(0, '/root/kenhlive-bot')
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from vnbypass.client import Client, ClientConfig
 
 S = "Timeout (480s): Phiên giải Link4m quá thời gian"
