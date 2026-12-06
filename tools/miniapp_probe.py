@@ -41,6 +41,18 @@ PAGE = """<!doctype html>
 # The frame's own page keeps the token on window.__turnstileToken.
 READ = """
 () => ({
+  widgetHtml: (() => {
+    const h = document.getElementById('turnstileWidget');
+    return h ? h.innerHTML.slice(0, 500) : '';
+  })(),
+  allFrames: Array.from(document.querySelectorAll('iframe')).map((f) => ({
+    src: (f.getAttribute('src') || '(none)').slice(0, 70),
+    title: f.getAttribute('title') || '(none)',
+  })),
+  responseInput: (() => {
+    const i = document.querySelector('input[name="cf-turnstile-response"]');
+    return i ? String(i.value || '').slice(0, 40) : '(no input)';
+  })(),
   href: location.href,
   token: window.__turnstileToken || '',
   error: document.documentElement.getAttribute('data-ts-error') || '',
