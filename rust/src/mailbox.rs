@@ -58,9 +58,27 @@ impl Mailbox {
         if !self.token.is_empty() {
             request = request.bearer_auth(&self.token);
         }
-        let resp = request.send().await.ok()?;
-        let payload: Value = resp.json().await.ok()?;
-        payload.get("files")?.as_object().cloned()
+        let resp = match request.send().await {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("[vnbot] gist read request failed: {e}");
+                return None;
+            }
+        };
+        if !resp.status().is_success() {
+            eprintln!("[vnbot] gist read HTTP {}", resp.status());
+            return None;
+        }
+        let payload: Value = match resp.json().await {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("[vnbot] gist read bad json: {e}");
+                return None;
+            }
+        };
+        let files = payload.get("files")?.as_object().cloned();
+        eprintln!("[vnbot] gist files: {:?}", files.as_ref().map(|f| f.keys().collect::<Vec<_>>()));
+        files
     }
 
     fn parse(content: Option<&str>) -> Map<String, Value> {
