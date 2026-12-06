@@ -108,8 +108,14 @@ class Mailbox:
         """Replace a JSON file in the repository. True when it landed."""
         url = API.format(repo=self.repo, path=urllib.parse.quote(path))
         body = json.dumps(data, ensure_ascii=False, indent=1, sort_keys=True).encode()
-        existing = self._request("GET", url + f"?ref={urllib.parse.quote(self.branch)}") \
-            if self.token else {}
+        existing = {}
+        if self.token:
+            try:
+                existing = self._request(
+                    "GET", url + f"?ref={urllib.parse.quote(self.branch)}"
+                )
+            except Exception:  # noqa: BLE001 - the file may not exist yet
+                existing = {}
         payload: dict[str, Any] = {
             "message": f"cập nhật {path}",
             "content": __import__("base64").b64encode(body).decode(),

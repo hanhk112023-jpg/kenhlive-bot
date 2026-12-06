@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from vnbypass import hosts, support, system
+from vnbypass.mailbox import Mailbox
 from vnbypass.client import BypassError, Client, ClientConfig, RateLimited, Result, proxy_from_url
 from vnbypass.tg import Conflict, Telegram, TelegramError
 
@@ -100,6 +101,11 @@ class Config:
     turnstile_timeout: float = 90.0
     queue_size: int = 8
     max_hops: int = 3
+    # The Mini App and the bot share the repository as a mailbox. The app
+    # writes a link into webapp/inbox.json, the bot picks it up and writes the
+    # outcome into webapp/results.json.
+    mailbox_repo: str = ""
+    mailbox_token: str = ""
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -133,7 +139,36 @@ class Config:
             turnstile_timeout=float(os.environ.get("TURNSTILE_TIMEOUT_SECONDS", "90")),
             queue_size=int(os.environ.get("QUEUE_SIZE", "8")),
             max_hops=max(1, int(os.environ.get("MAX_CHAIN_HOPS", "3"))),
+            mailbox_repo=os.environ.get("MAILBOX_REPO", "").strip(),
+            mailbox_token=os.environ.get("MAILBOX_TOKEN", "").strip(),
         )
+
+
+class _NullProgress:
+    """A progress sink for jobs that have no chat to report to."""
+
+    hop = 1
+    max_hops = 1
+    chain: list[str] = []
+    started = 0.0
+
+    async def start(self, url: str, note: str = "") -> None:
+        return None
+
+    async def set_hop(self, hop: int, url: str) -> None:
+        return None
+
+    async def update(self, stage: str, detail: dict[str, Any]) -> None:
+        return None
+
+    async def note(self, text: str) -> None:
+        return None
+
+    async def finish(self, text: str, markup: dict | None = None) -> None:
+        return None
+
+    def brief(self) -> str:
+        return ""
 
 
 @dataclass(slots=True)
@@ -328,6 +363,16 @@ class App:
         # per message, so a stale value is not worth a reload.
         self._webapp = _webapp_url()
         self._greeted: dict[int, bool] = {}
+        # The Mini App cannot reach the vnbypass API from its own origin, so
+        # the bot is the one that does the work. They pass links through the
+        # repository: the app writes webapp/inbox.json, the bot reads it and
+        # writes the outcome to webapp/results.json.
+        self._mailbox = (
+            Mailbox(cfg.mailbox_repo, token=cfg.mailbox_token)
+            if cfg.mailbox_repo and cfg.mailbox_token
+            else None
+        )
+        self._mailbox_seen: dict[str, float] = {}
 
     # ------------------------------------------------------------------- runtime
     async def run(self) -> None:
@@ -338,12 +383,19 @@ class App:
                 pass
 
         worker = asyncio.create_task(self._worker(), name="worker")
+        mailbox_task = (
+            asyncio.create_task(self._mailbox_poll(), name="mailbox")
+            if self._mailbox
+            else None
+        )
         log.info("bot up, queue=%d, runtime cap=%.0f min", self.cfg.queue_size, self.cfg.max_runtime / 60)
         try:
             await self._updates()
         finally:
             self.stop.set()
             worker.cancel()
+            if mailbox_task is not None:
+                mailbox_task.cancel()
             for future in self._pending_captcha.values():
                 if not future.done():
                     future.cancel()
@@ -504,6 +556,79 @@ class App:
         # message is the ack; a second "queued" message would just be noise.
         if position > 1 or self._busy:
             await self.tg.send_message(chat_id, f"Đã xếp hàng (vị trí {position}){suffix}.")
+
+    async def _mailbox_poll(self) -> None:
+        """Pick up links the Mini App left in the inbox and run them.
+
+        The app writes one entry per user into webapp/inbox.json. Each entry
+        is run through the same bypass the Telegram path uses, and the outcome
+        goes back into webapp/results.json, which the app polls over plain
+        HTTPS. Nothing secret reaches the browser.
+        """
+        assert self._mailbox is not None
+        log.info("mailbox polling %s", self.cfg.mailbox_repo)
+        while not self.stop.is_set():
+            try:
+                inbox = await asyncio.to_thread(self._mailbox.read, "webapp/inbox.json")
+            except Exception as exc:  # noqa: BLE001 - a mailbox hiccup is not fatal
+                log.warning("mailbox read failed: %s", exc)
+                inbox = {}
+
+            for key, entry in list(inbox.items()):
+                if not isinstance(entry, dict):
+                    continue
+                url = str(entry.get("url") or "").strip()
+                if not url:
+                    continue
+                marker = f"{key}:{entry.get('id') or url}"
+                if marker in self._mailbox_seen:
+                    continue
+                self._mailbox_seen[marker] = time.time()
+                # Do not run two app jobs at once: the browser is single
+                # threaded and the Telegram queue may also be busy.
+                if self._busy or not self.queue.empty():
+                    self._mailbox_seen.pop(marker, None)
+                    continue
+                asyncio.create_task(self._run_mailbox_job(key, url))
+
+            # Forget markers older than an hour so the dict stays small.
+            cutoff = time.time() - 3600
+            self._mailbox_seen = {
+                k: v for k, v in self._mailbox_seen.items() if v > cutoff
+            }
+            await asyncio.sleep(8)
+
+    async def _run_mailbox_job(self, key: str, url: str) -> None:
+        """Run one app-submitted link and publish the outcome."""
+        assert self._mailbox is not None
+        log.info("mailbox job %s: %s", key, url)
+        self._busy = True
+        try:
+            result = await self._run_hop(Job(0, 0, url, time.time()), url, _NullProgress())
+            payload: dict[str, Any] = {
+                "status": result.status,
+                "url": url,
+            }
+            if result.status == "success" and result.result:
+                payload["result"] = result.result
+                payload["elapsed"] = result.elapsed
+                payload["engine"] = result.engine
+                payload["isUrl"] = result.is_url
+                payload["captchaRounds"] = result.captcha_rounds
+            else:
+                payload["message"] = result.message or "không bypass được"
+                payload["supportedUrl"] = result.supported_url
+            await asyncio.to_thread(self._mailbox.set_result, key, payload)
+            log.info("mailbox job %s done: %s", key, payload.get("status"))
+        except Exception as exc:  # noqa: BLE001 - one bad job must not stop the poll
+            log.exception("mailbox job failed")
+            await asyncio.to_thread(
+                self._mailbox.set_result,
+                key,
+                {"status": "error", "url": url, "message": f"lỗi nội bộ: {exc}"[:200]},
+            )
+        finally:
+            self._busy = False
 
     async def _worker(self) -> None:
         while not self.stop.is_set():

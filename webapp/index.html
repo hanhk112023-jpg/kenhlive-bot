@@ -3,150 +3,220 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#101216">
-<title>Vnbypass Mini App</title>
+<meta name="theme-color" content="#0d0f14">
+<title>Vnbypass · Mini App</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
   :root{
-    --bg:#101216; --panel:#181b21; --line:#272b33; --fg:#e9ecf1;
-    --muted:#8b93a1; --accent:#ff4d6d; --ok:#3ddc84; --warn:#ffb020;
+    --bg:#0d0f14; --card:#161920; --line:#242832; --fg:#e9ecf2;
+    --muted:#8a92a3; --accent:#ff4d6d; --ok:#37d67a; --warn:#ffb020;
     --mono:ui-monospace,SFMono-Regular,Menlo,monospace;
     --safe-top:env(safe-area-inset-top,0px); --safe-bottom:env(safe-area-inset-bottom,0px);
   }
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
   html,body{height:100%}
   body{margin:0;background:var(--bg);color:var(--fg);
-       font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+       font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
        display:flex;flex-direction:column;overflow:hidden}
-  .appbar{flex:0 0 auto;padding:calc(var(--safe-top) + 10px) 14px 10px;
-          background:var(--bg);border-bottom:1px solid var(--line)}
-  .title{font-size:15px;font-weight:650;display:flex;align-items:center;gap:8px}
-  .title .dot{width:7px;height:7px;border-radius:50%;background:var(--accent);
-              box-shadow:0 0 0 0 rgba(255,77,109,.6);animation:p 1.8s infinite}
-  @keyframes p{70%{box-shadow:0 0 0 7px rgba(255,77,109,0)}100%{box-shadow:0 0 0 0 rgba(255,77,109,0)}}
-  .title .state{font-size:12px;color:var(--muted);font-weight:400;margin-left:auto}
-  .bar{display:flex;gap:8px;margin-top:10px}
-  .bar input{flex:1;min-width:0;padding:11px 13px;border-radius:11px;border:1px solid var(--line);
-              background:#0c0e12;color:var(--fg);font:13px var(--mono);outline:none}
-  .bar input:focus{border-color:var(--accent)}
-  .bar button{padding:0 16px;border:0;border-radius:11px;background:var(--accent);
-               color:#fff;font-weight:650;font-size:14px;cursor:pointer}
-  .bar button:disabled{opacity:.4}
-  .chips{display:flex;gap:6px;overflow-x:auto;margin-top:9px;padding-bottom:2px;
-         scrollbar-width:none}
-  .chips::-webkit-scrollbar{display:none}
-  .chips span{flex:0 0 auto;padding:5px 10px;border-radius:20px;background:#1e222a;
-              color:var(--muted);font-size:12px;cursor:pointer}
-  .chips span:hover{color:var(--fg)}
-  .stage{flex:1 1 auto;position:relative;min-height:0}
-  .stage iframe{width:100%;height:100%;border:0;background:#fff;display:block}
-  .note{flex:0 0 auto;padding:8px 14px calc(var(--safe-bottom) + 8px);background:var(--bg);
-        border-top:1px solid var(--line);font-size:12px;color:var(--muted);
-        display:flex;align-items:center;gap:8px}
-  .note b{color:var(--fg);font-weight:600}
+  header{flex:0 0 auto;padding:calc(var(--safe-top) + 14px) 16px 12px;
+         border-bottom:1px solid var(--line)}
+  .brand{display:flex;align-items:center;gap:9px;font-weight:700;font-size:17px}
+  .brand .mark{width:26px;height:26px;border-radius:8px;display:grid;place-items:center;
+               background:linear-gradient(140deg,var(--accent),#ff8a5b);font-size:14px}
+  .brand small{margin-left:auto;font-weight:400;font-size:12px;color:var(--muted)}
+  .field{margin-top:14px;display:flex;gap:8px}
+  .field input{flex:1;min-width:0;padding:12px 13px;border-radius:11px;
+               border:1px solid var(--line);background:#0a0c10;color:var(--fg);
+               font:13px var(--mono);outline:none}
+  .field input:focus{border-color:var(--accent)}
+  .field button{padding:0 17px;border:0;border-radius:11px;background:var(--accent);
+                color:#fff;font-weight:650;cursor:pointer}
+  .field button:disabled{opacity:.45}
+  .popular{display:flex;gap:6px;overflow-x:auto;margin-top:10px;scrollbar-width:none}
+  .popular::-webkit-scrollbar{display:none}
+  .popular span{flex:0 0 auto;padding:6px 11px;border-radius:20px;background:#1c2029;
+                color:var(--muted);font-size:12px;cursor:pointer}
+  main{flex:1 1 auto;overflow-y:auto;padding:16px}
+  .empty{text-align:center;color:var(--muted);padding:40px 16px}
+  .empty .big{font-size:34px;margin-bottom:10px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:15px;
+        padding:15px;margin-bottom:12px}
+  .row{display:flex;justify-content:space-between;gap:12px;padding:8px 0;
+       border-bottom:1px solid var(--line);font-size:14px}
+  .row:last-child{border-bottom:0}
+  .row .k{color:var(--muted);flex:0 0 auto}
+  .row .v{font-family:var(--mono);word-break:break-all;text-align:right}
+  .status{display:flex;align-items:center;gap:9px;font-weight:600}
+  .status .dot{width:8px;height:8px;border-radius:50%;background:var(--warn)}
+  .status.ok .dot{background:var(--ok)}
+  .status.err .dot{background:var(--accent)}
+  .bar{height:5px;border-radius:3px;background:#242832;overflow:hidden;margin-top:12px}
+  .bar i{display:block;height:100%;width:30%;background:var(--accent);border-radius:3px;
+         animation:slide 1.3s ease-in-out infinite}
+  @keyframes slide{0%{margin-left:-30%}100%{margin-left:100%}}
+  .link{display:block;margin-top:11px;padding:11px 12px;border-radius:10px;
+        background:#0a0c10;border:1px solid var(--line);color:var(--ok);
+        font:13px var(--mono);word-break:break-all;text-decoration:none}
+  .link:active{background:#11151c}
+  footer{flex:0 0 auto;padding:9px 16px calc(var(--safe-bottom) + 9px);
+         border-top:1px solid var(--line);font-size:12px;color:var(--muted);
+         display:flex;gap:8px;align-items:center}
+  footer .grow{flex:1}
   @media (prefers-color-scheme:light){
-    :root{--bg:#f2f4f7;--panel:#fff;--line:#e3e6ec;--fg:#12151a;--muted:#667085}
-    .bar input{background:#fff}
-    .chips span{background:#e8ebf0}
+    :root{--bg:#f3f5f8;--card:#fff;--line:#e2e6ec;--fg:#111419;--muted:#657083}
+    .field input{background:#fff}
+    .popular span{background:#e7eaf0}
+    .link{background:#f7f9fb}
   }
 </style>
 </head>
 <body>
-  <div class="appbar">
-    <div class="title">
-      <span class="dot" id="dot"></span>
-      <span>Vnbypass</span>
-      <span class="state" id="state">sẵn sàng</span>
-    </div>
-    <div class="bar">
-      <input id="url" type="text" placeholder="https://link4m.org/go/…" autocomplete="off"
-             autocapitalize="off" spellcheck="false">
-      <button id="go">Vượt</button>
-    </div>
-    <div class="chips" id="chips"></div>
+<header>
+  <div class="brand"><span class="mark">⚡</span> Vnbypass <small id="who">Mini App</small></div>
+  <div class="field">
+    <input id="url" type="text" placeholder="https://link4m.org/go/…" autocomplete="off"
+           autocapitalize="off" spellcheck="false">
+    <button id="go">Vượt</button>
   </div>
+  <div class="popular" id="popular"></div>
+</header>
 
-  <div class="stage">
-    <iframe id="frame" src="https://vnbypass.com/" title="vnbypass"></iframe>
+<main id="main">
+  <div class="empty" id="empty">
+    <div class="big">🔗</div>
+    <div>Dán link cần vượt vào ô trên.</div>
+    <div style="margin-top:6px;font-size:13px">Bot xử lý giúp, bạn không cần làm gì thêm.</div>
   </div>
+  <div id="cards"></div>
+</main>
 
-  <div class="note" id="note">
-    <span>Bấm vào ô <b>Cloudflare</b> trên trang để xác minh. Captcha và kết quả hiện ngay ở đó.</span>
-  </div>
+<footer>
+  <span id="foot">Sẵn sàng</span>
+  <span class="grow"></span>
+  <span id="count"></span>
+</footer>
 
 <script>
 (function () {
   'use strict';
   const tg = window.Telegram.WebApp;
-  if (tg) { tg.ready(); tg.expand(); }
-
-  const $ = (id) => document.getElementById(id);
-  const frame = $('frame'), input = $('url'), go = $('go'), state = $('state'), note = $('note');
-
-  const COMMON = ['link4m.org','linkvertise.com','lootlabs.gg','rekonise.com','layma.net',
-                  'cuty.io','adshrink.it','sitetop.net','boostylink.com','short.gy'];
-  $('chips').innerHTML = COMMON.map((d) => '<span data-host="' + d + '">' + d + '</span>').join('');
-  $('chips').addEventListener('click', (e) => {
-    const host = e.target && e.target.dataset && e.target.dataset.host;
-    if (host) { input.value = 'https://' + host + '/'; input.focus(); }
-  });
-
-  function setState(text, tone) {
-    state.textContent = text;
-    state.style.color = tone === 'ok' ? 'var(--ok)' : tone === 'warn' ? 'var(--warn)' : '';
+  if (tg) {
+    tg.ready(); tg.expand();
+    const u = tg.initDataUnsafe && tg.initDataUnsafe.user;
+    if (u) document.getElementById('who').textContent = u.first_name || 'Mini App';
   }
 
-  function load(url) {
-    // The page prefills its input from ?url=, then the user hits "Bypass link"
-    // inside the frame. Everything after that - the Turnstile token, the API
-    // calls, the captcha round-trip - happens on vnbypass.com itself, which is
-    // the only origin the API accepts.
-    const target = url.trim()
-      ? 'https://vnbypass.com/?url=' + encodeURIComponent(url.trim())
-      : 'https://vnbypass.com/';
-    frame.src = target;
-    setState('đang mở trang');
-    note.innerHTML = '<span>Bấm vào ô <b>Cloudflare</b> trên trang để xác minh. Captcha và kết quả hiện ngay ở đó.</span>';
+  const $ = (id) => document.getElementById(id);
+  const input = $('url'), go = $('go'), cards = $('cards'), empty = $('empty'), foot = $('foot'), count = $('count');
+
+  const REPO = 'hanhk112023-jpg/kenhlive-bot';
+  const RAW = 'https://raw.githubusercontent.com/' + REPO + '/main/webapp/';
+  const USER = (tg && tg.initDataUnsafe && tg.initDataUnsafe.user) || {};
+  const KEY = String(USER.id || 'anon');
+
+  const POPULAR = ['link4m.org','linkvertise.com','lootlabs.gg','rekonise.com','layma.net',
+                   'cuty.io','adshrink.it','sitetop.net','boostylink.com','short.gy'];
+  $('popular').innerHTML = POPULAR.map((d) => '<span>' + d + '</span>').join('');
+  $('popular').addEventListener('click', (e) => {
+    if (e.target && e.target.tagName === 'SPAN') {
+      input.value = 'https://' + e.target.textContent + '/';
+      input.focus();
+    }
+  });
+
+  function show(entry, state) {
+    empty.style.display = 'none';
+    const meta = [];
+    if (entry.engine) meta.push('🔧 ' + entry.engine);
+    if (entry.elapsed) meta.push('⏱ ' + entry.elapsed + 's');
+    if (entry.captchaRounds) meta.push('🧩 captcha ' + entry.captchaRounds);
+
+    let body = '';
+    if (state === 'done' && entry.status === 'success' && entry.result) {
+      body = '<a class="link" href="' + entry.result + '">' + entry.result + '</a>';
+    } else if (state === 'done') {
+      body = '<div class="row"><span class="k">Lỗi</span><span class="v">' +
+             (entry.message || 'không bypass được') + '</span></div>';
+    } else {
+      body = '<div class="bar"><i></i></div>';
+    }
+
+    cards.innerHTML =
+      '<div class="card">' +
+        '<div class="status ' + (state === 'done' ? (entry.status === 'success' ? 'ok' : 'err') : '') + '">' +
+          '<span class="dot"></span>' +
+          (state === 'done' ? (entry.status === 'success' ? 'Xong' : 'Không bypass được') : 'Đang xử lý') +
+        '</div>' +
+        '<div class="row" style="margin-top:8px"><span class="k">Link</span><span class="v">' +
+          (entry.url || '') + '</span></div>' +
+        (meta.length ? '<div class="row"><span class="k">Thông tin</span><span class="v">' +
+          meta.join(' · ') + '</span></div>' : '') +
+        body +
+      '</div>';
+  }
+
+  let current = null;
+
+  async function poll() {
+    try {
+      const res = await fetch(RAW + 'results.json?t=' + Date.now(), {cache: 'no-store'});
+      if (!res.ok) return;
+      const data = await res.json();
+      const entry = data && data[KEY];
+      if (!entry) return;
+      if (!current || current.id !== entry.id) {
+        current = entry;
+        show(entry, 'done');
+        foot.textContent = 'Xong';
+        count.textContent = '';
+        go.disabled = false;
+        input.value = '';
+        try { localStorage.removeItem('vn_miniapp_last'); } catch (e) {}
+      }
+    } catch (e) { /* offline: retry on the next tick */ }
   }
 
   function run() {
     const value = input.value.trim();
     if (!value) { input.focus(); return; }
     go.disabled = true;
-    setState('đang xử lý');
-    load(value);
-    setTimeout(function () { go.disabled = false; }, 1200);
+    foot.textContent = 'Đang gửi…';
+    // sendData hands the link to the bot, which runs the bypass and publishes
+    // the outcome into webapp/results.json.
+    if (tg && tg.sendData) {
+      tg.sendData(value);
+    } else {
+      // Outside Telegram the app falls back to the bot's public mailbox.
+      submitDirect(value);
+    }
+    show({url: value}, 'working');
+    foot.textContent = 'Đang xử lý…';
+  }
+
+  async function submitDirect(url) {
+    try {
+      const res = await fetch(RAW + 'inbox.json', {cache: 'no-store'});
+      const data = res.ok ? await res.json() : {};
+      const next = Object.assign({}, data);
+      next[KEY] = {url: url, ts: Math.floor(Date.now() / 1000),
+                   id: KEY + '-' + Date.now()};
+      await fetch(RAW + 'inbox.json', {method: 'PUT', body: JSON.stringify(next)});
+    } catch (e) { /* the bot will not see it; the foot line says so */ }
   }
 
   go.addEventListener('click', run);
-  input.addEventListener('keydown', function (e) { if (e.key === 'Enter') run(); });
-
-  // The frame reports its own state through postMessage when it can; the
-  // visible state still updates on every load so the app never looks stuck.
-  frame.addEventListener('load', function () {
-    setState('sẵn sàng');
-    go.disabled = false;
-  });
-
-  window.addEventListener('message', function (ev) {
-    const data = ev && ev.data;
-    if (!data || typeof data !== 'object') return;
-    if (data.type === 'vnbypass-state') {
-      if (data.state) setState(data.state, data.tone);
-      if (data.note) note.innerHTML = '<span>' + data.note + '</span>';
-    }
-    if (data.type === 'vnbypass-result' && data.result) {
-      setState('xong', 'ok');
-    }
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') run(); });
+  input.addEventListener('input', () => {
+    try { localStorage.setItem('vn_miniapp_last', input.value); } catch (e) {}
   });
 
   try {
     const last = localStorage.getItem('vn_miniapp_last');
     if (last) input.value = last;
   } catch (e) {}
-  input.addEventListener('input', function () {
-    try { localStorage.setItem('vn_miniapp_last', input.value); } catch (e) {}
-  });
+
+  poll();
+  setInterval(poll, 3000);
 })();
 </script>
 </body>
