@@ -88,6 +88,15 @@ impl Mailbox {
     fn fetch_main(&self) {
         let url = self.remote_url();
         let _ = self.git(&["remote", "set-url", "origin", &url]);
+        if !self.token.is_empty() {
+            // actions/checkout persists its own token as a local extraheader.
+            // Sending ours on top of it makes GitHub answer
+            // 400 "Duplicate header: Authorization", so remove the old one.
+            let key = "http.https://github.com/.extraheader";
+            if self.git(&["config", "--local", "--get-all", key]).is_some() {
+                let _ = self.git(&["config", "--local", "--unset-all", key]);
+            }
+        }
         let _ = self.git(&["fetch", "--quiet", "origin", "main"]);
     }
 
