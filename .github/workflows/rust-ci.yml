@@ -7,6 +7,7 @@ on:
     paths:
       - 'rust/**'
       - 'tools/camoufox_worker.py'
+      - 'webapp/index.html'
       - '.github/workflows/rust-ci.yml'
   workflow_dispatch:
 
@@ -41,3 +42,13 @@ jobs:
 
       - name: Python worker syntax
         run: python3 -m py_compile tools/camoufox_worker.py
+
+      - name: Mini App script syntax
+        run: |
+          python3 - <<'PY'
+          import pathlib, re
+          html = pathlib.Path('webapp/index.html').read_text()
+          scripts = re.findall(r'<script>([\s\S]*?)</script>', html)
+          pathlib.Path('/tmp/miniapp.js').write_text(scripts[-1])
+          PY
+          node --check /tmp/miniapp.js

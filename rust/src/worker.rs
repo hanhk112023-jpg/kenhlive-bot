@@ -23,6 +23,9 @@ use tokio::sync::Mutex;
 struct Inner {
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
+    // Never read, but it must stay here: `Child` is `kill_on_drop`, so
+    // dropping it would kill the worker this struct exists to keep alive.
+    #[allow(dead_code)]
     child: Child,
 }
 
@@ -54,7 +57,10 @@ impl Worker {
             .with_context(|| format!("spawn worker {}", self.path))?;
 
         let stdin = child.stdin.take().ok_or_else(|| anyhow!("worker stdin"))?;
-        let stdout = child.stdout.take().ok_or_else(|| anyhow!("worker stdout"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| anyhow!("worker stdout"))?;
         let mut inner = Inner {
             stdin,
             stdout: BufReader::new(stdout),
@@ -110,7 +116,11 @@ impl Worker {
         let mut guard = self.inner.lock().await;
         let inner = guard.as_mut().ok_or_else(|| anyhow!("worker is down"))?;
         let mut line = String::new();
-        let n = inner.stdout.read_line(&mut line).await.context("read from worker")?;
+        let n = inner
+            .stdout
+            .read_line(&mut line)
+            .await
+            .context("read from worker")?;
         if n == 0 {
             *guard = None;
             return Err(anyhow!("worker closed its output"));

@@ -171,13 +171,13 @@
       <span id="goText">Vượt link</span>
     </button>
     <div class="error-note" id="errNote"></div>
-    <div class="hintline">Gửi tới bot để xử lý — bạn không cần giải captcha.</div>
+    <div class="hintline">Gửi tới bot để xử lý. Nếu bot hỏi captcha, trả lời trong chat.</div>
   </section>
 
   <div class="sec-label">Nền tảng phổ biến</div>
   <div class="chips" id="chips"></div>
 
-  <section class="card hidden" id="progressCard">
+  <section class="card hidden" id="progressCard" aria-live="polite">
     <div class="steps" id="steps">
       <div class="step" data-i="0"><span class="dot"></span><span class="lbl">Gửi link</span></div>
       <div class="step" data-i="1"><span class="dot"></span><span class="lbl">Cloudflare</span></div>
@@ -189,9 +189,10 @@
       <span class="time" id="progTime">0s</span>
     </div>
     <div class="bar"><i></i></div>
+    <div class="hintline" id="progHint"></div>
   </section>
 
-  <section class="card hidden" id="resultCard">
+  <section class="card hidden" id="resultCard" aria-live="polite">
     <div class="result-head">
       <span class="badge ok" id="rBadge"></span>
       <div>
@@ -230,26 +231,55 @@
   'use strict';
   const tg = (window.Telegram && window.Telegram.WebApp) || null;
   const inTg = !!(tg && tg.initDataUnsafe && tg.initDataUnsafe.user);
+
+  // One place to point the app at the bot's result file. Override before this
+  // script runs with window.VN_CONFIG = {resultsUrl: '...'} if the repo moves.
+  const CONFIG = Object.assign({
+    resultsUrl: 'https://raw.githubusercontent.com/hanhk112023-jpg/kenhlive-bot/main/webapp/results.json',
+    pollMs: 3000,
+    maxPollMs: 15000,
+    pendingTtlMs: 15 * 60 * 1000
+  }, window.VN_CONFIG || {});
+  const RESULTS_URL = CONFIG.resultsUrl;
+
+  /* ---------------- telegram theme + lifecycle ---------------- */
+  function applyTheme() {
+    if (!tg || !tg.themeParams) return;
+    const root = document.documentElement;
+    const map = {
+      bg_color: '--tg-theme-bg-color',
+      secondary_bg_color: '--tg-theme-secondary-bg-color',
+      text_color: '--tg-theme-text-color',
+      hint_color: '--tg-theme-hint-color',
+      link_color: '--tg-theme-link-color',
+      button_color: '--tg-theme-button-color',
+      button_text_color: '--tg-theme-button-text-color'
+    };
+    Object.keys(map).forEach((k) => {
+      if (tg.themeParams[k]) root.style.setProperty(map[k], tg.themeParams[k]);
+    });
+  }
+  applyTheme();
   if (tg) {
     tg.ready(); tg.expand();
     try { tg.setHeaderColor('bg_color'); tg.setBackgroundColor('bg_color'); } catch (e) {}
+    try { tg.disableVerticalSwipes && tg.disableVerticalSwipes(); } catch (e) {}
+    try { tg.BackButton && tg.BackButton.hide(); } catch (e) {}
+    if (tg.onEvent) tg.onEvent('themeChanged', applyTheme);
   }
 
   const $ = (id) => document.getElementById(id);
   const input = $('url'), goBtn = $('go'), goText = $('goText'), errNote = $('errNote');
-  const progressCard = $('progressCard'), progUrl = $('progUrl'), progTime = $('progTime');
+  const progressCard = $('progressCard'), progUrl = $('progUrl'), progTime = $('progTime'), progHint = $('progHint');
   const resultCard = $('resultCard');
   const USER = (tg && tg.initDataUnsafe && tg.initDataUnsafe.user) || {};
   const KEY = String(USER.id || 'anon');
   if (USER.first_name) $('who').textContent = USER.first_name;
 
-  const RESULTS_URL = 'https://raw.githubusercontent.com/hanhk112023-jpg/kenhlive-bot/main/webapp/results.json';
-
   const SVG = {
     check: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>',
     x: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>',
-    ext: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6M10 14 21 3"/></svg>',
-    clock: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>'
+    ext: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6M10 14 21 3"/></svg>'
   };
 
   /* ---------------- chips ---------------- */
@@ -266,9 +296,14 @@
   /* ---------------- telegram main button ---------------- */
   function syncMain() {
     if (!tg || !tg.MainButton) return;
-    if (input.value.trim()) {
+    if (pending) {
+      tg.MainButton.setText('Đang chờ kết quả…');
+      tg.MainButton.show();
+      tg.MainButton.disable();
+    } else if (input.value.trim()) {
       tg.MainButton.setText('Vượt link');
       tg.MainButton.show();
+      tg.MainButton.enable();
     } else {
       tg.MainButton.hide();
     }
@@ -282,7 +317,6 @@
     if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred('error');
   }
   function clearFail() { errNote.classList.remove('show'); errNote.textContent = ''; }
-
   function normalize(raw) {
     let v = String(raw || '').trim();
     if (!v) return '';
@@ -290,9 +324,12 @@
     return v;
   }
   function valid(v) { return /^https?:\/\/[^\s]+\.[^\s]+/.test(v); }
+  function hostOf(u) {
+    try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return ''; }
+  }
 
   /* ---------------- run ---------------- */
-  let pending = null;      // {url, ts}
+  let pending = null;      // {url, ts, baselineTs}
   let timer = null;
   let lastEntryId = null;
 
@@ -307,10 +344,17 @@
     });
   }
 
+  function stepFor(seconds) {
+    if (seconds < 2) return 1;   // link sent, bot is picking it up
+    if (seconds < 10) return 2;  // browser + Cloudflare
+    return 3;                   // server is processing
+  }
+
   function startProgress(url) {
     resultCard.classList.add('hidden');
     progressCard.classList.remove('hidden');
     progUrl.textContent = url;
+    progHint.textContent = '';
     setStep(0);
     const started = Date.now();
     progTime.textContent = '0s';
@@ -318,35 +362,48 @@
     timer = setInterval(() => {
       const s = Math.floor((Date.now() - started) / 1000);
       progTime.textContent = s + 's';
-      // The server-side stages take a few seconds each; reflect that so the
-      // user can see where things stand rather than a frozen spinner.
-      setStep(s < 3 ? 1 : s < 12 ? 2 : 2);
+      setStep(stepFor(s));
+      // App jobs used to skip captchas; the bot now asks in chat instead.
+      if (s >= 25 && !progHint.textContent) {
+        progHint.textContent = 'Nếu bot hỏi captcha, mở chat với bot để trả lời.';
+      }
     }, 500);
   }
 
   function stopProgress() { clearInterval(timer); timer = null; }
 
-  function run() {
+  async function run() {
     clearFail();
     const value = normalize(input.value);
     if (!value) { input.focus(); fail('Dán link cần vượt vào ô trên.'); return; }
     if (!valid(value)) { fail('Link chưa đúng định dạng — cần dạng https://…'); return; }
+    if (!(inTg && tg.sendData)) { fail('Mở Mini App từ Telegram để gửi link cho bot.'); return; }
 
-    pending = { url: value, ts: Date.now() };
-    try { localStorage.setItem('vn_pending', JSON.stringify(pending)); } catch (e) {}
     goBtn.disabled = true;
     goText.textContent = 'Đang gửi…';
-    startProgress(value);
+    if (tg.MainButton) tg.MainButton.disable();
 
-    if (inTg && tg.sendData) {
-      tg.sendData(value);
-    } else {
-      fail('Mở Mini App từ Telegram để gửi link cho bot.');
-      stopProgress();
-      progressCard.classList.add('hidden');
-      goBtn.disabled = false;
-      goText.textContent = 'Vượt link';
-    }
+    // Only a result written after this baseline can belong to this request.
+    // Uses the server's own timestamp, so a wrong phone clock cannot make an
+    // old result look new (or a new one look old).
+    let baselineTs = 0;
+    try {
+      const res = await fetch(RESULTS_URL + '?t=' + Date.now(), {cache: 'no-store'});
+      if (res.ok) {
+        const data = await res.json();
+        baselineTs = (data && data[KEY] && data[KEY].ts) || 0;
+      }
+    } catch (e) { /* offline: fall back to id dedupe */ }
+
+    pending = { url: value, ts: Date.now(), baselineTs: baselineTs };
+    lastEntryId = null;
+    try { localStorage.setItem('vn_pending', JSON.stringify(pending)); } catch (e) {}
+    if (tg.HapticFeedback) tg.HapticFeedback.impactOccurred('light');
+    startProgress(value);
+    try { tg.enableClosingConfirmation && tg.enableClosingConfirmation(); } catch (e) {}
+    syncMain();
+    tg.sendData(value);
+    schedulePoll(false);
   }
 
   goBtn.addEventListener('click', run);
@@ -383,6 +440,16 @@
     $('rCap').textContent = ok ? (entry.isUrl === false ? 'Nội dung' : 'Kết quả') : 'Lý do';
     $('rVal').textContent = ok ? entry.result : (entry.message || 'Không bypass được link này.');
 
+    const route = $('rRoute');
+    const from = hostOf(entry.url || ''), to = hostOf(entry.result || '');
+    if (ok && from && to && from !== to) {
+      route.textContent = from + ' → ' + to;
+      route.classList.remove('hidden');
+    } else {
+      route.textContent = '';
+      route.classList.add('hidden');
+    }
+
     const open = $('rOpen'), copy = $('rCopy'), retry = $('rRetry');
     if (ok && /^https?:\/\//i.test(entry.result)) {
       open.href = entry.result;
@@ -403,8 +470,26 @@
     goText.textContent = 'Vượt link khác';
 
     pushHistory(entry);
-    try { localStorage.removeItem('vn_pending'); } catch (e) {}
     pending = null;
+    pollDelay = CONFIG.pollMs;
+    clearTimeout(pollTimer);
+    try { localStorage.removeItem('vn_pending'); } catch (e) {}
+    if (tg) { try { tg.disableClosingConfirmation && tg.disableClosingConfirmation(); } catch (e) {} }
+    syncMain();
+  }
+
+  function expirePending() {
+    stopProgress();
+    pending = null;
+    lastEntryId = null;
+    clearTimeout(pollTimer);
+    try { localStorage.removeItem('vn_pending'); } catch (e) {}
+    progressCard.classList.add('hidden');
+    goBtn.disabled = false;
+    goText.textContent = 'Vượt link';
+    if (tg) { try { tg.disableClosingConfirmation && tg.disableClosingConfirmation(); } catch (e) {} }
+    syncMain();
+    fail('Hết thời gian chờ. Gửi lại link nếu bot chưa xử lý xong.');
   }
 
   $('rRetry').addEventListener('click', () => {
@@ -482,36 +567,58 @@
   });
 
   /* ---------------- polling the bot's results ---------------- */
-  async function poll() {
-    if (!pending && !lastEntryId) return;
-    try {
-      const res = await fetch(RESULTS_URL + '?t=' + Date.now(), {cache: 'no-store'});
-      if (!res.ok) return;
-      const data = await res.json();
-      const entry = data && data[KEY];
-      if (!entry) return;
-      const stamp = entry.id || (entry.ts ? String(entry.ts) : '');
-      if (stamp && stamp !== lastEntryId) {
-        lastEntryId = stamp;
-        showResult(entry);
-      }
-    } catch (e) { /* offline: keep waiting */ }
+  let pollTimer = null;
+  let pollDelay = CONFIG.pollMs;
+
+  function schedulePoll(backoff) {
+    if (!pending) return;
+    pollDelay = backoff
+      ? Math.min(Math.max(pollDelay * 2, CONFIG.pollMs), CONFIG.maxPollMs)
+      : CONFIG.pollMs;
+    clearTimeout(pollTimer);
+    pollTimer = setTimeout(poll, pollDelay);
   }
 
+  async function poll() {
+    if (!pending || document.hidden) return;
+    if (Date.now() - pending.ts > CONFIG.pendingTtlMs) { expirePending(); return; }
+    try {
+      const res = await fetch(RESULTS_URL + '?t=' + Date.now(), {cache: 'no-store'});
+      if (!res.ok) { schedulePoll(true); return; }
+      const data = await res.json();
+      const entry = data && data[KEY];
+      if (!entry) { schedulePoll(false); return; }
+      const stamp = entry.id || (entry.ts ? String(entry.ts) : '');
+      const isNew = !pending.baselineTs || (entry.ts || 0) > pending.baselineTs;
+      if (stamp && stamp !== lastEntryId && isNew) {
+        lastEntryId = stamp;
+        showResult(entry);
+        return;
+      }
+      schedulePoll(false);
+    } catch (e) {
+      schedulePoll(true);
+    }
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && pending) { pollDelay = CONFIG.pollMs; poll(); }
+  });
+  window.addEventListener('online', () => { if (pending) poll(); });
+  window.addEventListener('offline', () => fail('Mất mạng — sẽ thử lại khi có mạng.'));
+
   /* ---------------- restore ---------------- */
-  // Older builds refilled the input from storage; clear those keys so the
-  // field always opens empty. A still-running job resumes its progress card
-  // only — the input itself is never prefilled.
-  try { localStorage.removeItem('vn_miniapp_last'); } catch (e) {}
   try {
     const raw = localStorage.getItem('vn_pending');
     if (raw) {
       const saved = JSON.parse(raw);
-      if (saved && saved.url && Date.now() - (saved.ts || 0) < 15 * 60 * 1000) {
+      if (saved && saved.url && Date.now() - (saved.ts || 0) < CONFIG.pendingTtlMs) {
         pending = saved;
         startProgress(saved.url);
         goBtn.disabled = true;
         goText.textContent = 'Đang chờ kết quả…';
+        try { tg.enableClosingConfirmation && tg.enableClosingConfirmation(); } catch (e) {}
+        schedulePoll(false);
       } else {
         localStorage.removeItem('vn_pending');
       }
@@ -520,8 +627,7 @@
 
   renderHistory();
   syncMain();
-  poll();
-  setInterval(poll, 3000);
+  if (pending) poll();
 })();
 </script>
 </body>

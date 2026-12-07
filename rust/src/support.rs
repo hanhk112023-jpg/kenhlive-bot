@@ -50,7 +50,9 @@ impl Support {
                 if !platform.is_empty() && !domains.is_empty() {
                     // A platform can be listed under two families; the first
                     // listing wins, as in the Python version.
-                    family_of.entry(platform.clone()).or_insert_with(|| family.clone());
+                    family_of
+                        .entry(platform.clone())
+                        .or_insert_with(|| family.clone());
                     engines.push((family, platform, domains));
                 }
             }
@@ -171,13 +173,13 @@ pub fn host_of(url: &str) -> String {
         .rsplit('@')
         .next()
         .unwrap_or("");
-    let host = authority
-        .split(':')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .trim_start_matches('[')
-        .trim_end_matches(']');
+    let host = if let Some(rest) = authority.strip_prefix('[') {
+        // Bracketed IPv6 literal: the colons are part of the host.
+        rest.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    }
+    .trim();
     let mut host = host.to_lowercase();
     host = host.trim_matches('.').to_string();
     if let Some(stripped) = host.strip_prefix("www.") {
@@ -196,5 +198,63 @@ pub fn short_host(url: &str) -> String {
         url.chars().take(40).collect()
     } else {
         host
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_adds_scheme_only_when_missing() {
+        assert_eq!(normalize(" link4m.org/go/x "), "https://link4m.org/go/x");
+        assert_eq!(normalize("https://a.b/c"), "https://a.b/c");
+        assert_eq!(normalize(""), "");
+    }
+
+    #[test]
+    fn host_of_strips_userinfo_port_and_www() {
+        assert_eq!(host_of("https://www.Link4m.org:8080/a?b=1"), "link4m.org");
+        assert_eq!(host_of("https://user:pass@a.b.com/x"), "a.b.com");
+        assert_eq!(host_of("link4m.org/go/x"), "link4m.org");
+        assert_eq!(host_of("[2606:4700::1]:443/x"), "2606:4700::1");
+    }
+
+    #[test]
+    fn valid_url_needs_scheme_and_host() {
+        assert!(valid_url("https://a.b/x"));
+        assert!(!valid_url("a.b/x"));
+        assert!(!valid_url("https://"));
+    }
+
+    #[test]
+    fn short_host_falls_back_to_the_url() {
+        assert_eq!(short_host("https://www.a.b/x"), "a.b");
+        assert_eq!(short_host("not a url"), "not a url");
+    }
+
+    #[test]
+    fn lookup_matches_exact_and_subdomain() {
+        let support = Support::load();
+        assert!(support.domain_count() > 0);
+        let host = support.domains.keys().next().unwrap().clone();
+        assert!(support.lookup(&format!("https://{host}/x")).known);
+        assert!(support.lookup(&format!("https://sub.{host}/x")).known);
+        assert!(
+            !support
+                .lookup("https://definitely-not-listed.invalid/x")
+                .known
+        );
+    }
+
+    #[test]
+    fn search_filters_by_platform_or_domain() {
+        let support = Support::load();
+        let all = support.search("", 10);
+        assert_eq!(all.len(), 10.min(support.platform_count()));
+        let first = &all[0].0;
+        let hit = support.search(first, 200);
+        assert!(hit.iter().any(|(p, _, _)| p == first));
+        assert!(support.search("no-such-platform-xyz", 10).is_empty());
     }
 }

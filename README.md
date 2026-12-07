@@ -1,10 +1,12 @@
 # vnbypass
 
-Ba công cụ, cùng một API đã reverse từ HAR:
+Ba giao diện, cùng một API đã reverse từ HAR:
 
-- **Telegram Mini App** (`webapp/index.html`) — nút “Bypass link” trong menu bot @Belinhcute_bot. Nhập link trong webview, bấm gửi; bot xử lý và trả kết quả trong chat. Deploy tự động qua GitHub Pages.
-- **userscript** (`userscript/vnbypass.user.js`) — chạy trong trình duyệt của bạn trên vnbypass.com. Captcha bạn tự bấm, script ký và gọi API, tự chạy tiếp khi kết quả vẫn là link rút gọn. Đây là đường chạy được.
-- **bot Telegram** (`bot.py`) — cùng logic nhưng tự động trong camoufox. Turnstile trên IP datacenter của runner quá bấp bênh; workflow đang tắt.
+- **Bot Telegram** (`rust/`) — bot chính thức, viết 100% bằng Rust trừ phần trình duyệt. Nó giữ hàng đợi, lệnh, trạng thái trực tiếp và hộp thư của Mini App.
+- **Telegram Mini App** (`webapp/index.html`) — nhập link trong webview, bot xử lý, kết quả hiện lại trong app (poll `webapp/results.json`). URL của app lấy từ `webapp/URL` hoặc biến `WEBAPP_URL`.
+- **userscript** (`userscript/vnbypass.user.js`) — chạy trong trình duyệt của bạn trên vnbypass.com. Captcha bạn tự bấm, script ký và gọi API, tự chạy tiếp khi kết quả vẫn là link rút gọn.
+
+Phần duy nhất còn Python là **browser worker** (`tools/camoufox_worker.py` + `vnbypass/client.py`, `vnbypass/js.py`): camoufox là thư viện Python và là backend duy nhất đã đo được là lấy được token Turnstile trên runner. Rust điều khiển nó qua pipe JSON-lines. Toàn bộ phía bot — lệnh, hàng đợi, trạng thái, hộp thư — nằm trong `rust/`.
 
 ## 0. Userscript — cài và dùng
 
@@ -23,13 +25,9 @@ Lịch sử 12 link gần nhất nằm trong bảng; bấm vào một dòng đ�
 
 Userscript không gửi gì ra ngoài: mọi request đều tới `/api/web/*` cùng origin, token Turnstile đọc từ widget của chính trang.
 
-## Bot Telegram (tuỳ chọn, đang tắt)
+## Bot Telegram
 
-Bot chạy trên GitHub Actions, gọi API bằng camoufox, tự kiểm tra host và chạy tiếp chuỗi, hiện trạng thái từng bước trong chat. Nó dùng chung phần reverse API với userscript nhưng tự giải Turnstile — và đó là chỗ nó thua: IP datacenter của runner bị chấm điểm thấp, có lúc ra token có lúc không. Workflow `vnbypass-bot` đang bị disable; bật lại bằng **Actions → vnbypass-bot → Enable workflow**, hoặc:
-
-```
-gh workflow enable vnbypass-bot
-```
+Bot chạy trên GitHub Actions (`bot-v2.yml`), gọi API bằng camoufox, tự kiểm tra host và chạy tiếp chuỗi, hiện trạng thái từng bước trong chat. Phần Telegram/hàng đợi/hộp thư là Rust; chỉ tiến trình trình duyệt là Python. Workflow `vnbypass-bot (v2)` là workflow đang chạy.
 
 Bốn chặn ngõ đã gỡ để bot chạy được lần nào hay lần ấy nằm ở mục 2.
 
@@ -113,7 +111,12 @@ IP datacenter của GitHub Actions không còn là vấn đề sau khi bỏ `pag
 ## 4. Kiến trúc
 
 ```
-bot.py                 vòng long-poll Telegram, hàng đợi, worker một job/lần
+rust/src/main.rs      vòng long-poll Telegram, hàng đợi, lệnh, trạng thái, một job/lần
+rust/src/tg.rs        Bot API client
+rust/src/mailbox.rs   hộp thư Mini App ↔ bot (webapp/inbox.json, results.json)
+rust/src/support.rs   so khớp host với danh sách hỗ trợ (data/supported.json)
+rust/src/worker.rs    cầu JSON-lines tới tiến trình camoufox
+tools/camoufox_worker.py  tiến trình trình duyệt duy nhất còn lại bằng Python
 vnbypass/client.py     camoufox + vòng đời job (submit → poll → captcha → answer)
 vnbypass/js.py         JS chạy trong trang: ký HMAC, fetch API, mirror token
 vnbypass/support.py    kiểm tra link có trong danh sách hỗ trợ
@@ -198,6 +201,7 @@ Workflow dùng `cron: */15` + `concurrency` (một job chạy, một job chờ).
 | `ALLOWED_USERS` | trống | id Telegram được phép, cách nhau `,` |
 | `PROXY_URL` | trống | proxy cho camoufox, `http://user:pass@host:port` |
 | `BROWSER_BACKEND` | `camoufox` | `camoufox` / `chromium` / `firefox`. Chỉ camoufox qua được Turnstile trên runner |
+| `WEBAPP_URL` | `webapp/URL` | URL của Mini App; đặt biến repo để khỏi commit lại khi tunnel đổi |
 | `CAMOUFOX_HEADLESS` | `virtual` | `virtual` (Xvfb) / `true` / `false` |
 | `CAMOUFOX_OS` | trống | ghim fingerprint vào một HĐH: `windows` / `macos` / `linux`. Để trống thì fpgen tự chọn. Không truyền danh sách nhiều HĐH — fpgen bản đang cài ném `InvalidConstraints` |
 | `CAMOUFOX_GEOIP` | `0` | `1` = khớp timezone/locale theo IP proxy (cần `camoufox[geoip]`) |
@@ -217,12 +221,13 @@ Workflow dùng `cron: */15` + `concurrency` (một job chạy, một job chờ).
 - **Một job một lúc**: Turnstile token dùng một lần và mỗi job cần một trang mới. Chạy song song nghĩa là nhiều trình duyệt, ~700 MB RAM mỗi cái.
 - **Phút Actions**: repo public = không giới hạn. Repo private = 2000 phút/tháng, mà chạy liên tục tốn ~10.000 phút/tháng — bot sẽ chết giữa tháng. Private thì giảm `MAX_RUNTIME_MINUTES` hoặc dùng runner tự host.
 - **Schedule 60 ngày**: GitHub tắt workflow theo lịch nếu repo không có commit trong 60 ngày. Commit lẻ một lần mỗi tháng, hoặc bật lại tay trong tab Actions.
-- **Captcha trong job**: các loại `text_image`, `grid3x3`, `relational`, `oddoneout`, `iconrush`, `spatial`, `order` được gửi ảnh về chat và nhận đáp án. `countshapes`, `pointclick`, `recaptcha`, `recaptcha_iframe` không hiển thị được trong chat nên bot gửi `skip` để server phát challenge mới; quá 3 lần thì bỏ job.
+- **Captcha trong job**: các loại `text_image`, `grid3x3`, `relational`, `oddoneout`, `iconrush`, `spatial`, `order` được gửi ảnh về chat và nhận đáp án. Job gửi từ Mini App cũng hỏi captcha trong chat riêng của người dùng, thay vì bỏ qua như trước. `countshapes`, `pointclick`, `recaptcha`, `recaptcha_iframe` không hiển thị được trong chat nên bot gửi `skip` để server phát challenge mới; quá 3 lần thì bỏ job.
 
 ## 8. Đã kiểm chứng gì
 
 Chạy được trên máy này:
 
+- Tầng Rust: 19 unit test (`cargo test --manifest-path rust/Cargo.toml`) cho chia tin nhắn dài, escape HTML, thanh tiến trình, định dạng thời gian/dung lượng, parse kết quả worker, base64 captcha và so khớp host.
 - Thuật toán ký: JS trong `vnbypass/js.py` chạy dưới Node với `fetch` giả lập, tạo ra đúng `X-Web-Sig` và đúng body của request đã bắt trong HAR.
 - Endpoint: `/api/web/challenge` trả 200 với UA trình duyệt và 403 với UA `python-requests`; chữ ký sai → `Invalid or expired request session`; challenge dùng lại → hết hạn; URL sai → 400; sai Turnstile → `Browser verification failed`; quá tần suất → 429.
 - Toàn bộ tầng Python: kiểm tra hỗ trợ, chuẩn hoá link, format tin nhắn, hàng đợi, cooldown, định tuyến lệnh, future captcha, multipart Telegram, payload `setMyCommands`, và vòng đời job (success / captcha→answer / skip ceiling / 429 / 400 / mất trang khi poll / nạp lại trang mỗi job) — chạy với trang giả.
@@ -254,7 +259,7 @@ Chẩn đoán lặp lại được bất cứ lúc nào: **Actions → Diagnose 
 | `turnstile produced no token in 90s` + `error: '600010'` | Render bị render đè, api.js nạp lại hai lần, hoặc có `page.route` | giữ `data-rendered='1'` sau render; hop đầu không `_load()` lại; bỏ mọi `page.route` |
 | `Blocked ... third party from extracting canvas data` | ETP bật lại | kiểm `TURNSTILE_PREFS` trong `vnbypass/client.py` |
 | `Accessing TypedArray data over Xrays` | code chạy qua `page.evaluate` thay vì `_eval_main` | dùng `_eval_main` cho mọi JS đụng tới crypto |
-| `turnstile produced no token` không kèm gì lạ | Cấu hình hai path khác nhau, hoặc route vẫn còn | đối chiếu `ClientConfig` của `probe.py` và `bot.py`; chặn ads bằng `/etc/hosts`, không dùng route |
+| `turnstile produced no token` không kèm gì lạ | Cấu hình hai path khác nhau, hoặc route vẫn còn | đối chiếu `ClientConfig` của `probe.py` và `tools/camoufox_worker.py`; chặn ads bằng `/etc/hosts`, không dùng route |
 | `CannotFindXvfb` | thiếu xvfb | `sudo apt-get install -y xvfb` (workflow đã làm) |
 | `429` liên tục | IP bị giới hạn | tăng `MIN_SUBMIT_INTERVAL`, hoặc dùng proxy |
 | `another poller is running` | hai instance cùng token | kiểm tra `concurrency` trong workflow |

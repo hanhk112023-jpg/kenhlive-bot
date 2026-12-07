@@ -94,7 +94,7 @@ jobs:
           LOG_LEVEL: INFO
           MAILBOX_REPO: ${{ github.repository }}
           MAILBOX_TOKEN: ${{ secrets.MAILBOX_TOKEN }}
-          MAILBOX_GIST: ${{ vars.MAILBOX_GIST }}
+          WEBAPP_URL: ${{ vars.WEBAPP_URL }}
         # Headful under Xvfb: a headless page reports visibilityState "hidden",
         # which Turnstile treats as a bot signal.
         # The Rust binary owns Telegram, the queue and the mailbox; the

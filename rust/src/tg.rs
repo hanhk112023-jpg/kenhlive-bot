@@ -4,8 +4,19 @@
 //! Telegram description attached, which is enough to log and move on: a failed
 //! status edit must never take the job down with it.
 use anyhow::{anyhow, Context, Result};
-use base64::{engine::general_purpose::STANDARD, Engine as _};
+use base64::{
+    engine::general_purpose::{STANDARD, URL_SAFE, URL_SAFE_NO_PAD},
+    Engine as _,
+};
 use serde_json::{json, Value};
+
+/// Telegram rejects malformed HTML with this wording. The bot builds its
+/// messages from user-controlled URLs, so the fallback is to resend the same
+/// text without `parse_mode` rather than lose the message entirely.
+fn is_parse_error(err: &anyhow::Error) -> bool {
+    let text = err.to_string().to_lowercase();
+    text.contains("parse entities") || text.contains("can't parse")
+}
 
 pub struct Telegram {
     client: reqwest::Client,
@@ -79,7 +90,15 @@ impl Telegram {
         if let Some(markup) = markup {
             body["reply_markup"] = markup.clone();
         }
-        let result = self.call("sendMessage", body).await?;
+        let result = match self.call("sendMessage", body.clone()).await {
+            Ok(result) => result,
+            Err(e) if is_parse_error(&e) => {
+                let mut plain = body;
+                plain.as_object_mut().map(|o| o.remove("parse_mode"));
+                self.call("sendMessage", plain).await?
+            }
+            Err(e) => return Err(e),
+        };
         Ok(result.get("message_id").and_then(Value::as_i64))
     }
 
@@ -100,9 +119,14 @@ impl Telegram {
         if let Some(markup) = markup {
             body["reply_markup"] = markup.clone();
         }
-        match self.call("editMessageText", body).await {
+        match self.call("editMessageText", body.clone()).await {
             Ok(_) => Ok(()),
             Err(e) if e.to_string().contains("not modified") => Ok(()),
+            Err(e) if is_parse_error(&e) => {
+                let mut plain = body;
+                plain.as_object_mut().map(|o| o.remove("parse_mode"));
+                self.call("editMessageText", plain).await.map(|_| ())
+            }
             Err(e) => Err(e),
         }
     }
@@ -119,10 +143,10 @@ impl Telegram {
         }
         if photo.starts_with("http://") || photo.starts_with("https://") {
             form = form.text("photo", photo.to_string());
-        } else if let Some(bytes) = decode_data_uri(photo) {
+        } else if let Some((mime, bytes)) = decode_data_uri(photo) {
             let part = reqwest::multipart::Part::bytes(bytes)
                 .file_name("captcha.bin")
-                .mime_str("application/octet-stream")
+                .mime_str(&mime)
                 .unwrap_or_else(|_| reqwest::multipart::Part::bytes(vec![]));
             form = form.part("photo", part);
         } else {
@@ -141,7 +165,10 @@ impl Telegram {
         } else {
             Err(anyhow!(
                 "sendPhoto: {}",
-                payload.get("description").and_then(Value::as_str).unwrap_or("unknown")
+                payload
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown")
             ))
         }
     }
@@ -171,7 +198,8 @@ impl Telegram {
             .iter()
             .map(|(command, description)| json!({"command": command, "description": description}))
             .collect();
-        self.call("setMyCommands", json!({"commands": list})).await?;
+        self.call("setMyCommands", json!({"commands": list}))
+            .await?;
         Ok(())
     }
 
@@ -214,7 +242,64 @@ impl Telegram {
     }
 }
 
-fn decode_data_uri(uri: &str) -> Option<Vec<u8>> {
-    let (_, data) = uri.split_once(',')?;
-    STANDARD.decode(data.trim()).ok()
+/// Decode either a full data URI (`data:image/png;base64,...`) or a bare
+/// base64 payload. Captcha images come from the server in both shapes, and the
+/// base64 alphabet varies, so all three engines are tried.
+fn decode_data_uri(uri: &str) -> Option<(String, Vec<u8>)> {
+    let (mime, data) = match uri.split_once(',') {
+        Some((head, data)) if head.starts_with("data:") => {
+            let mime = head
+                .trim_start_matches("data:")
+                .split(';')
+                .next()
+                .filter(|m| !m.is_empty())
+                .unwrap_or("image/png");
+            (mime.to_string(), data)
+        }
+        _ => ("image/png".to_string(), uri),
+    };
+    let data = data.trim();
+    let bytes = STANDARD
+        .decode(data)
+        .or_else(|_| URL_SAFE.decode(data))
+        .or_else(|_| URL_SAFE_NO_PAD.decode(data))
+        .ok()?;
+    if bytes.is_empty() {
+        return None;
+    }
+    Some((mime, bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_data_uri_with_mime() {
+        let (mime, bytes) = decode_data_uri("data:image/png;base64,aGVsbG8=").unwrap();
+        assert_eq!(mime, "image/png");
+        assert_eq!(bytes, b"hello");
+    }
+
+    #[test]
+    fn decodes_bare_url_safe_base64() {
+        // "??>" in URL-safe alphabet, with padding.
+        let (mime, bytes) = decode_data_uri("Pz8-").unwrap();
+        assert_eq!(mime, "image/png");
+        assert_eq!(bytes, b"??>");
+    }
+
+    #[test]
+    fn rejects_garbage() {
+        assert!(decode_data_uri("not base64!").is_none());
+    }
+
+    #[test]
+    fn parse_error_is_recognised() {
+        let e = anyhow!("sendMessage: Bad Request: can't parse entities: unexpected end tag (400)");
+        assert!(is_parse_error(&e));
+        assert!(!is_parse_error(&anyhow!(
+            "sendMessage: Too Many Requests (429)"
+        )));
+    }
 }

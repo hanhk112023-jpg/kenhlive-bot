@@ -53,9 +53,14 @@ jobs:
           # A fresh dispatch takes over at the next cron tick; force the
           # current run to stop so the queued one starts immediately.
           sleep 2
-          for id in $(gh api repos/$GITHUB_REPOSITORY/actions/workflows/442022243/runs \
+          # A workflow id is per-repo and changes if the workflow is recreated;
+          # resolve it by name so this step does not rot.
+          wid=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows" \
+            --jq '.workflows[] | select(.name=="vnbypass-bot (v2)") | .id' | head -1)
+          if [ -z "$wid" ]; then echo "bot workflow not found"; exit 0; fi
+          for id in $(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$wid/runs" \
             --jq '.workflow_runs[] | select(.status=="in_progress" or .status=="queued") | .id'); do
-            gh api -X POST repos/$GITHUB_REPOSITORY/actions/runs/$id/cancel >/dev/null 2>&1 || true
+            gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/cancel" >/dev/null 2>&1 || true
           done
-          gh api -X POST repos/$GITHUB_REPOSITORY/actions/workflows/442022243/dispatches \
+          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/$wid/dispatches" \
             -f ref=main

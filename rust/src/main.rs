@@ -24,7 +24,13 @@ use tokio::sync::{mpsc, oneshot, Mutex};
 use worker::Worker;
 
 const SUPPORTED_URL: &str = "https://vnbypass.com/supported";
-const UNRENDERABLE: &[&str] = &["countshapes", "pointclick", "recaptcha", "recaptcha_iframe", "audio"];
+const UNRENDERABLE: &[&str] = &[
+    "countshapes",
+    "pointclick",
+    "recaptcha",
+    "recaptcha_iframe",
+    "audio",
+];
 const GRID_TYPES: &[&str] = &["grid3x3", "relational", "oddoneout", "iconrush", "spatial"];
 const RETRYABLE: &[&str] = &[
     "Browser verification failed",
@@ -59,17 +65,18 @@ struct Config {
     queue_size: usize,
     max_hops: usize,
     max_runtime: Duration,
-    job_timeout_note: String,
     min_interval: Duration,
     user_cooldown: Duration,
     mailbox_repo: String,
-    mailbox_gist: String,
     mailbox_token: String,
     webapp_url: String,
 }
 
 fn env(name: &str, default: &str) -> String {
-    std::env::var(name).ok().filter(|v| !v.trim().is_empty()).unwrap_or_else(|| default.to_string())
+    std::env::var(name)
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| default.to_string())
 }
 
 impl Config {
@@ -82,13 +89,23 @@ impl Config {
             token: env("TELEGRAM_BOT_TOKEN", ""),
             allowed,
             queue_size: env("QUEUE_SIZE", "8").parse().unwrap_or(8),
-            max_hops: env("MAX_CHAIN_HOPS", "3").parse::<usize>().unwrap_or(3).max(1),
-            max_runtime: Duration::from_secs(env("MAX_RUNTIME_MINUTES", "340").parse::<u64>().unwrap_or(340) * 60),
-            job_timeout_note: env("JOB_TIMEOUT_SECONDS", "720"),
-            min_interval: Duration::from_secs_f64(env("MIN_SUBMIT_INTERVAL", "6").parse().unwrap_or(6.0)),
-            user_cooldown: Duration::from_secs_f64(env("USER_COOLDOWN", "20").parse().unwrap_or(20.0)),
+            max_hops: env("MAX_CHAIN_HOPS", "3")
+                .parse::<usize>()
+                .unwrap_or(3)
+                .max(1),
+            max_runtime: Duration::from_secs(
+                env("MAX_RUNTIME_MINUTES", "340")
+                    .parse::<u64>()
+                    .unwrap_or(340)
+                    * 60,
+            ),
+            min_interval: Duration::from_secs_f64(
+                env("MIN_SUBMIT_INTERVAL", "6").parse().unwrap_or(6.0),
+            ),
+            user_cooldown: Duration::from_secs_f64(
+                env("USER_COOLDOWN", "20").parse().unwrap_or(20.0),
+            ),
             mailbox_repo: env("MAILBOX_REPO", ""),
-            mailbox_gist: env("MAILBOX_GIST", ""),
             mailbox_token: env("MAILBOX_TOKEN", ""),
             webapp_url: webapp_url(),
         }
@@ -102,7 +119,9 @@ fn webapp_url() -> String {
             return v.to_string();
         }
     }
-    std::fs::read_to_string("webapp/URL").map(|s| s.trim().to_string()).unwrap_or_default()
+    std::fs::read_to_string("webapp/URL")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------------
@@ -125,7 +144,9 @@ fn stage_label(stage: &str) -> (&'static str, &'static str) {
 }
 
 fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 fn pace(elapsed: u64) -> &'static str {
@@ -140,7 +161,16 @@ fn stage_bar(hop: usize, maximum: usize) -> String {
     "█".repeat(done) + &"░".repeat(width - done)
 }
 
+fn flush_chunk(chunks: &mut Vec<String>, current: &mut String, length: &mut usize) {
+    if !current.trim().is_empty() {
+        chunks.push(current.trim_end().to_string());
+    }
+    current.clear();
+    *length = 0;
+}
+
 fn chunk(text: &str, size: usize) -> Vec<String> {
+    let size = size.max(1);
     if text.chars().count() <= size {
         return vec![text.to_string()];
     }
@@ -148,19 +178,24 @@ fn chunk(text: &str, size: usize) -> Vec<String> {
     let mut current = String::new();
     let mut length = 0usize;
     for line in text.lines() {
-        let n = line.chars().count() + 1;
-        if length + n > size && !current.is_empty() {
-            chunks.push(current.clone());
-            current.clear();
-            length = 0;
+        let mut rest = line;
+        // A single line longer than the limit must be hard-split: Telegram
+        // rejects the whole message at 4096 chars, not just the line.
+        while rest.chars().count() + 1 > size {
+            flush_chunk(&mut chunks, &mut current, &mut length);
+            let cut: String = rest.chars().take(size).collect();
+            rest = &rest[cut.len()..];
+            chunks.push(cut);
         }
-        current.push_str(line);
+        let n = rest.chars().count() + 1;
+        if length + n > size && !current.is_empty() {
+            flush_chunk(&mut chunks, &mut current, &mut length);
+        }
+        current.push_str(rest);
         current.push('\n');
         length += n;
     }
-    if !current.trim().is_empty() {
-        chunks.push(current.trim_end().to_string());
-    }
+    flush_chunk(&mut chunks, &mut current, &mut length);
     chunks
 }
 
@@ -169,6 +204,7 @@ fn webapp_buttons(url: &str) -> Value {
 }
 
 fn support_buttons(url: &str) -> Value {
+    let url = if url.is_empty() { SUPPORTED_URL } else { url };
     json!({"inline_keyboard": [[{"text": "📖 Danh sách hỗ trợ", "url": url}]]})
 }
 
@@ -212,7 +248,11 @@ impl Res {
             message: get("message"),
             elapsed: {
                 let e = get("elapsed");
-                if e.is_empty() { "0.00".to_string() } else { e }
+                if e.is_empty() {
+                    "0.00".to_string()
+                } else {
+                    e
+                }
             },
             supported_url: get("supportedUrl"),
             engine: get("engine"),
@@ -309,26 +349,8 @@ impl Progress {
         self.render(false).await;
     }
 
-    async fn note(&self, text: &str) {
-        *self.note.lock().await = text.to_string();
-        self.render(true).await;
-    }
-
     async fn finish(&self, text: &str, markup: Option<&Value>) {
         self.edit(text, markup).await;
-    }
-
-    fn brief(&self) -> String {
-        let stage = self.stage.try_lock().map(|s| s.clone()).unwrap_or_default();
-        let (_icon, label) = stage_label(&stage);
-        let hop = self.hop.try_lock().map(|h| *h).unwrap_or(1);
-        let host = self
-            .chain
-            .try_lock()
-            .ok()
-            .and_then(|c| c.last().cloned())
-            .unwrap_or_else(|| "?".to_string());
-        format!("bước {hop}/{} · {host} · {label}", self.max_hops)
     }
 
     async fn compose(&self) -> String {
@@ -345,7 +367,10 @@ impl Progress {
                 detail = format!(" ({e}s)");
             }
         } else if stage_name == "captcha" {
-            let kind = detail_map.get("kind").and_then(Value::as_str).unwrap_or("?");
+            let kind = detail_map
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("?");
             detail = format!(" ({kind})");
         }
         let elapsed = self.started.elapsed().as_secs();
@@ -365,7 +390,10 @@ impl Progress {
         ];
         if chain.len() > 1 {
             lines.push(String::new());
-            lines.push(format!("<code>{}</code>", chain.iter().map(|h| esc(h)).collect::<Vec<_>>().join(" → ")));
+            lines.push(format!(
+                "<code>{}</code>",
+                chain.iter().map(|h| esc(h)).collect::<Vec<_>>().join(" → ")
+            ));
         }
         let note = self.note.lock().await.clone();
         if !note.is_empty() {
@@ -388,7 +416,9 @@ impl Progress {
     }
 
     async fn edit(&self, text: &str, markup: Option<&Value>) {
-        let Some(mid) = *self.message_id.lock().await else { return };
+        let Some(mid) = *self.message_id.lock().await else {
+            return;
+        };
         if let Err(e) = self.tg.edit_message(self.chat_id, mid, text, markup).await {
             eprintln!("[vnbot] status edit failed: {e}");
         }
@@ -409,8 +439,6 @@ struct Job {
     source: Source,
     url: String,
     note: String,
-    chat_id: i64,
-    user_id: i64,
 }
 
 struct App {
@@ -419,6 +447,10 @@ struct App {
     support: Arc<Support>,
     worker: Arc<Worker>,
     mailbox: Option<Arc<Mailbox>>,
+    /// Held for the whole duration of a job by both the chat and the mailbox
+    /// loop. `busy` alone was check-then-set, so the two loops could race and
+    /// talk to the single browser worker at the same time.
+    job_lock: Arc<Mutex<()>>,
     pending_captcha: Arc<Mutex<HashMap<i64, oneshot::Sender<String>>>>,
     active: Arc<Mutex<HashSet<i64>>>,
     last_user: Arc<Mutex<HashMap<i64, Instant>>>,
@@ -453,6 +485,7 @@ impl App {
             support,
             worker,
             mailbox,
+            job_lock: Arc::new(Mutex::new(())),
             pending_captcha: Arc::new(Mutex::new(HashMap::new())),
             active: Arc::new(Mutex::new(HashSet::new())),
             last_user: Arc::new(Mutex::new(HashMap::new())),
@@ -603,19 +636,18 @@ impl App {
         last
     }
 
-    async fn run_attempt(
-        &self,
-        job: &Job,
-        url: &str,
-        progress: Option<&Progress>,
-    ) -> Result<Res> {
+    async fn run_attempt(&self, job: &Job, url: &str, progress: Option<&Progress>) -> Result<Res> {
         let id = self.worker.begin(url).await?;
         loop {
             let event = self.worker.next_event().await?;
             let etype = event.get("type").and_then(Value::as_str).unwrap_or("");
             match etype {
                 "progress" => {
-                    let stage = event.get("stage").and_then(Value::as_str).unwrap_or("poll").to_string();
+                    let stage = event
+                        .get("stage")
+                        .and_then(Value::as_str)
+                        .unwrap_or("poll")
+                        .to_string();
                     let detail = event
                         .get("detail")
                         .and_then(Value::as_object)
@@ -633,7 +665,18 @@ impl App {
                         Source::Chat { chat_id, user_id } => {
                             self.ask_captcha(*chat_id, *user_id, &captcha).await
                         }
-                        Source::App { .. } => None,
+                        Source::App { key } => {
+                            // The Mini App user is reachable in the same bot
+                            // chat. Asking there is better than skipping the
+                            // captcha, which used to make app jobs fail
+                            // whenever the server wanted one.
+                            match key.parse::<i64>() {
+                                Ok(user_id) if user_id != 0 => {
+                                    self.ask_captcha(user_id, user_id, &captcha).await
+                                }
+                                _ => None,
+                            }
+                        }
                     };
                     self.worker.answer(id, body.as_ref()).await?;
                 }
@@ -649,12 +692,7 @@ impl App {
     }
 
     // ------------------------------------------------------------- captcha
-    async fn ask_captcha(
-        &self,
-        chat_id: i64,
-        user_id: i64,
-        captcha: &Value,
-    ) -> Option<Value> {
+    async fn ask_captcha(&self, chat_id: i64, user_id: i64, captcha: &Value) -> Option<Value> {
         let ctype = captcha
             .get("type")
             .and_then(Value::as_str)
@@ -664,8 +702,15 @@ impl App {
             eprintln!("[vnbot] skipping captcha type {ctype}");
             return None;
         }
-        let question = esc(captcha.get("question").and_then(Value::as_str).unwrap_or("Xác minh"));
-        let ttl = captcha.get("ttl").and_then(Value::as_i64).unwrap_or(45).max(1);
+        let question = esc(captcha
+            .get("question")
+            .and_then(Value::as_str)
+            .unwrap_or("Xác minh"));
+        let ttl = captcha
+            .get("ttl")
+            .and_then(Value::as_i64)
+            .unwrap_or(45)
+            .max(1);
         let tiles: Vec<String> = captcha
             .get("tiles")
             .and_then(Value::as_array)
@@ -677,41 +722,60 @@ impl App {
             })
             .unwrap_or_default();
 
-        let hint: String;
-        if ctype == "text_image" {
+        let hint = if ctype == "text_image" {
             let image = captcha.get("image").and_then(Value::as_str).unwrap_or("");
             if image.is_empty() {
                 return None;
             }
             if self
                 .tg
-                .send_photo(chat_id, image, &format!("🔐 {question}\nNhập nội dung trong ảnh."))
+                .send_photo(
+                    chat_id,
+                    image,
+                    &format!("🔐 {question}\nNhập nội dung trong ảnh."),
+                )
                 .await
                 .is_err()
             {
                 return None;
             }
-            hint = "Nhập chữ trong ảnh (hoặc /skip).".to_string();
+            "Nhập chữ trong ảnh (hoặc /skip).".to_string()
         } else if GRID_TYPES.contains(&ctype.as_str()) && !tiles.is_empty() {
-            let caption = format!("🔐 {question}\nTrả lời bằng số thứ tự ảnh, cách nhau dấu cách (ví dụ: 1 4 7).");
-            if self.tg.send_photos(chat_id, &tiles, &caption).await.is_err() {
+            let caption = format!(
+                "🔐 {question}\nTrả lời bằng số thứ tự ảnh, cách nhau dấu cách (ví dụ: 1 4 7)."
+            );
+            if self
+                .tg
+                .send_photos(chat_id, &tiles, &caption)
+                .await
+                .is_err()
+            {
                 return None;
             }
-            hint = "Gửi số thứ tự ảnh (1-based), hoặc /skip.".to_string();
+            "Gửi số thứ tự ảnh (1-based), hoặc /skip.".to_string()
         } else if ctype == "order" && !tiles.is_empty() {
             let caption = format!("🔐 {question}\nGửi thứ tự đúng của các ảnh, ví dụ: 3 1 2.");
-            if self.tg.send_photos(chat_id, &tiles, &caption).await.is_err() {
+            if self
+                .tg
+                .send_photos(chat_id, &tiles, &caption)
+                .await
+                .is_err()
+            {
                 return None;
             }
-            hint = "Gửi thứ tự các ảnh (1-based), hoặc /skip.".to_string();
+            "Gửi thứ tự các ảnh (1-based), hoặc /skip.".to_string()
         } else {
             eprintln!("[vnbot] captcha type {ctype} not renderable here");
             return None;
-        }
+        };
 
         let _ = self
             .tg
-            .send_message(chat_id, &format!("{hint}\nHết hạn sau {ttl}s — quá giờ server tự phát challenge mới."), None)
+            .send_message(
+                chat_id,
+                &format!("{hint}\nHết hạn sau {ttl}s — quá giờ server tự phát challenge mới."),
+                None,
+            )
             .await;
 
         let (tx, rx) = oneshot::channel::<String>();
@@ -723,7 +787,10 @@ impl App {
         let text = match answer {
             Ok(Ok(t)) => t,
             _ => {
-                let _ = self.tg.send_message(chat_id, "Hết giờ chờ captcha, bỏ qua lượt này.", None).await;
+                let _ = self
+                    .tg
+                    .send_message(chat_id, "Hết giờ chờ captcha, bỏ qua lượt này.", None)
+                    .await;
                 return None;
             }
         };
@@ -740,13 +807,20 @@ impl App {
             .filter_map(|p| p.parse::<i64>().ok())
             .collect();
         if numbers.is_empty() {
-            let _ = self.tg.send_message(chat_id, "Không đọc được số. Bỏ qua captcha này.", None).await;
+            let _ = self
+                .tg
+                .send_message(chat_id, "Không đọc được số. Bỏ qua captcha này.", None)
+                .await;
             return None;
         }
         if numbers.iter().any(|n| *n < 1 || *n > tiles.len() as i64) {
             let _ = self
                 .tg
-                .send_message(chat_id, &format!("Số phải trong khoảng 1..{}. Bỏ qua.", tiles.len()), None)
+                .send_message(
+                    chat_id,
+                    &format!("Số phải trong khoảng 1..{}. Bỏ qua.", tiles.len()),
+                    None,
+                )
                 .await;
             return None;
         }
@@ -785,7 +859,14 @@ impl App {
     fn format_chain(&self, chain: &[(String, Res)], error: &str) -> (String, Option<Value>) {
         if chain.is_empty() {
             return (
-                format!("❌ Không xong.\n{}", esc(if error.is_empty() { "lỗi không xác định" } else { error })),
+                format!(
+                    "❌ Không xong.\n{}",
+                    esc(if error.is_empty() {
+                        "lỗi không xác định"
+                    } else {
+                        error
+                    })
+                ),
                 None,
             );
         }
@@ -811,13 +892,12 @@ impl App {
         if last.is_success() {
             (Self::success_card(last, Some(&route)), None)
         } else {
-            let text = format!("{}\n<code>{}</code>", Self::failure_text(&last.message), route);
-            let markup = if !last.supported_url.is_empty() {
-                Some(support_buttons(&last.supported_url))
-            } else {
-                None
-            };
-            (text, markup)
+            let text = format!(
+                "{}\n<code>{}</code>",
+                Self::failure_text(&last.message),
+                route
+            );
+            (text, Some(support_buttons(&last.supported_url)))
         }
     }
 
@@ -830,13 +910,12 @@ impl App {
             } else {
                 result.message.clone()
             };
-            let text = format!("{}\n\n<i>Link: {}</i>", Self::failure_text(&message), esc(url));
-            let markup = if !result.supported_url.is_empty() {
-                Some(support_buttons(&result.supported_url))
-            } else {
-                None
-            };
-            (text, markup)
+            let text = format!(
+                "{}\n\n<i>Link: {}</i>",
+                Self::failure_text(&message),
+                esc(url)
+            );
+            (text, Some(support_buttons(&result.supported_url)))
         }
     }
 
@@ -874,8 +953,16 @@ impl App {
             lines.push(format!("lọc theo: <code>{}</code>", esc(query.trim())));
         }
         for (platform, domains, _family) in &rows {
-            let doms = domains.iter().map(|d| esc(d)).collect::<Vec<_>>().join(" · ");
-            lines.push(format!("· <b>{}</b> — <code>{}</code>", esc(platform), doms));
+            let doms = domains
+                .iter()
+                .map(|d| esc(d))
+                .collect::<Vec<_>>()
+                .join(" · ");
+            lines.push(format!(
+                "· <b>{}</b> — <code>{}</code>",
+                esc(platform),
+                doms
+            ));
         }
         if query.trim().is_empty() {
             lines.push("\nHost ngoài danh sách vẫn gửi được, bot thử luôn.".to_string());
@@ -886,23 +973,54 @@ impl App {
     fn ping_text(&self) -> String {
         let uptime = self.started.elapsed().as_secs();
         let mut out = String::new();
-        out.push_str(&format!("🏓 <b>pong</b>\n⏱ bot <b>{}</b>", human_duration(uptime)));
+        out.push_str(&format!(
+            "🏓 <b>pong</b>\n⏱ bot <b>{}</b>",
+            human_duration(uptime)
+        ));
         if let Some(mu) = machine_uptime() {
             out.push_str(&format!(" · máy {}", human_duration(mu)));
         }
         if let Some((total, avail)) = meminfo() {
-            out.push_str(&format!("\n🧠 RAM {}/{} · trống {}", human_bytes(total - avail), human_bytes(total), human_bytes(avail)));
+            out.push_str(&format!(
+                "\n🧠 RAM {}/{} · trống {}",
+                human_bytes(total - avail),
+                human_bytes(total),
+                human_bytes(avail)
+            ));
         }
         if let Some(load) = loadavg() {
             out.push_str(&format!("\n📈 load {load}"));
         }
         if let Some((free, total)) = disk_free("/") {
-            out.push_str(&format!("\n💾 đĩa trống {}/{}", human_bytes(free), human_bytes(total)));
+            out.push_str(&format!(
+                "\n💾 đĩa trống {}/{}",
+                human_bytes(free),
+                human_bytes(total)
+            ));
         }
-        let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0);
+        let cpus = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(0);
         out.push_str(&format!("\n🖥 {cpus} vCPU"));
-        out.push_str(&format!("\n📋 hàng đợi {}/{} · đã xong {}", self.queue_len(), self.cfg.queue_size, self.jobs_done.load(Ordering::SeqCst)));
-        out.push_str(&format!("\n📮 mailbox {} · webapp {}", if self.mailbox.is_some() { "bật" } else { "tắt" }, if self.cfg.webapp_url.is_empty() { "chưa có" } else { &self.cfg.webapp_url }));
+        out.push_str(&format!(
+            "\n📋 hàng đợi {}/{} · đã xong {}",
+            self.queue_len(),
+            self.cfg.queue_size,
+            self.jobs_done.load(Ordering::SeqCst)
+        ));
+        out.push_str(&format!(
+            "\n📮 mailbox {} · webapp {}",
+            if self.mailbox.is_some() {
+                "bật"
+            } else {
+                "tắt"
+            },
+            if self.cfg.webapp_url.is_empty() {
+                "chưa có"
+            } else {
+                &self.cfg.webapp_url
+            }
+        ));
         out
     }
 
@@ -914,9 +1032,21 @@ impl App {
         let uptime = self.started.elapsed().as_secs();
         let mut lines = vec![
             "📊 <b>Trạng thái</b>".to_string(),
-            format!("⏱ uptime <code>{}h{:02}m</code>", uptime / 3600, (uptime % 3600) / 60),
+            format!(
+                "⏱ uptime <code>{}h{:02}m</code>",
+                uptime / 3600,
+                (uptime % 3600) / 60
+            ),
             format!("📋 hàng đợi tác vụ <code>{}</code>", self.queue_len()),
-            format!("⚙️ đang chạy <code>{}</code> · đã xong <code>{}</code>", if self.busy.load(Ordering::SeqCst) { 1 } else { 0 }, self.jobs_done.load(Ordering::SeqCst)),
+            format!(
+                "⚙️ đang chạy <code>{}</code> · đã xong <code>{}</code>",
+                if self.busy.load(Ordering::SeqCst) {
+                    1
+                } else {
+                    0
+                },
+                self.jobs_done.load(Ordering::SeqCst)
+            ),
         ];
         if let Ok(current) = self.current.try_lock() {
             if let Some(c) = current.as_ref() {
@@ -930,7 +1060,14 @@ impl App {
     async fn submit_chat_link(&self, chat_id: i64, user_id: i64, text: &str) {
         let url = support::normalize(text);
         if !support::valid_url(&url) {
-            let _ = self.tg.send_message(chat_id, "Link không hợp lệ. Cần dạng <code>https://…</code>", None).await;
+            let _ = self
+                .tg
+                .send_message(
+                    chat_id,
+                    "Link không hợp lệ. Cần dạng <code>https://…</code>",
+                    None,
+                )
+                .await;
             return;
         }
         if !self.allowed(user_id) {
@@ -939,29 +1076,47 @@ impl App {
         // Greet once per chat with a button to the Mini App.
         let first = {
             let mut g = self.greeted.lock().await;
-            if g.insert(user_id) { true } else { false }
+            g.insert(user_id)
         };
         if first && !self.cfg.webapp_url.is_empty() {
             let _ = self
                 .tg
-                .send_message(chat_id, "⚡ Mở <b>Mini App</b> để dán link và giải captcha ngay trong app.", Some(&webapp_buttons(&self.cfg.webapp_url)))
+                .send_message(
+                    chat_id,
+                    "⚡ Mở <b>Mini App</b> để dán link và giải captcha ngay trong app.",
+                    Some(&webapp_buttons(&self.cfg.webapp_url)),
+                )
                 .await;
         }
 
         if self.active.lock().await.contains(&user_id) {
-            let _ = self.tg.send_message(chat_id, "Bạn còn một link đang chạy. Đợi xong đã.", None).await;
+            let _ = self
+                .tg
+                .send_message(chat_id, "Bạn còn một link đang chạy. Đợi xong đã.", None)
+                .await;
             return;
         }
         if let Some(t) = self.last_user.lock().await.get(&user_id).copied() {
             let left = self.cfg.user_cooldown.saturating_sub(t.elapsed());
             if left > Duration::ZERO {
-                let _ = self.tg.send_message(chat_id, &format!("Chờ thêm {}s rồi gửi lại.", left.as_secs()), None).await;
+                let _ = self
+                    .tg
+                    .send_message(
+                        chat_id,
+                        &format!("Chờ thêm {}s rồi gửi lại.", left.as_secs()),
+                        None,
+                    )
+                    .await;
                 return;
             }
         }
         let m = self.support.lookup(&url);
         let note = if m.known {
-            format!("{} · {}", m.platforms.first().cloned().unwrap_or_default(), m.engine)
+            format!(
+                "{} · {}",
+                m.platforms.first().cloned().unwrap_or_default(),
+                m.engine
+            )
         } else {
             format!("{} · ngoài danh sách", m.host)
         };
@@ -969,19 +1124,27 @@ impl App {
             source: Source::Chat { chat_id, user_id },
             url: url.clone(),
             note: note.clone(),
-            chat_id,
-            user_id,
         };
         match self.queue_tx.try_send(job) {
             Ok(()) => {
                 self.queue_len.fetch_add(1, Ordering::SeqCst);
                 let position = self.queue_len();
                 if position > 1 || self.busy.load(Ordering::SeqCst) {
-                    let _ = self.tg.send_message(chat_id, &format!("Đã xếp hàng (vị trí {position}) · {note}"), None).await;
+                    let _ = self
+                        .tg
+                        .send_message(
+                            chat_id,
+                            &format!("Đã xếp hàng (vị trí {position}) · {note}"),
+                            None,
+                        )
+                        .await;
                 }
             }
             Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
-                let _ = self.tg.send_message(chat_id, "Hàng đợi đầy. Thử lại sau ít phút.", None).await;
+                let _ = self
+                    .tg
+                    .send_message(chat_id, "Hàng đợi đầy. Thử lại sau ít phút.", None)
+                    .await;
             }
             Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {}
         }
@@ -990,12 +1153,18 @@ impl App {
     async fn submit_app_link(&self, user_id: i64, url: &str) {
         let Some(mb) = &self.mailbox else {
             let chat = user_id;
-            let _ = self.tg.send_message(chat, "Mini App chưa sẵn sàng. Thử lại sau ít phút.", None).await;
+            let _ = self
+                .tg
+                .send_message(chat, "Mini App chưa sẵn sàng. Thử lại sau ít phút.", None)
+                .await;
             return;
         };
         let ok = mb.add_request(&user_id.to_string(), url).await;
         if !ok {
-            let _ = self.tg.send_message(user_id, "Chưa gửi được link. Thử lại sau ít phút.", None).await;
+            let _ = self
+                .tg
+                .send_message(user_id, "Chưa gửi được link. Thử lại sau ít phút.", None)
+                .await;
         }
         eprintln!("[vnbot] app link from {user_id}: {url}");
     }
@@ -1004,6 +1173,7 @@ impl App {
     async fn job_loop(self: Arc<Self>, mut rx: mpsc::Receiver<Job>) {
         while let Some(job) = rx.recv().await {
             self.queue_len.fetch_sub(1, Ordering::SeqCst);
+            let _browser = self.job_lock.lock().await;
             self.busy.store(true, Ordering::SeqCst);
             if let Source::Chat { user_id, .. } = job.source {
                 self.active.lock().await.insert(user_id);
@@ -1021,17 +1191,29 @@ impl App {
     }
 
     async fn mailbox_loop(self: Arc<Self>) {
-        let Some(mb) = self.mailbox.clone() else { return };
+        let Some(mb) = self.mailbox.clone() else {
+            return;
+        };
         let mut seen: HashMap<String, Instant> = HashMap::new();
         eprintln!("[vnbot] mailbox polling {}", self.cfg.mailbox_repo);
         loop {
             let inbox = mb.read(INBOX).await;
             if !inbox.is_empty() {
-                eprintln!("[vnbot] mailbox has {} entr{}", inbox.len(), if inbox.len() == 1 { "y" } else { "ies" });
+                eprintln!(
+                    "[vnbot] mailbox has {} entr{}",
+                    inbox.len(),
+                    if inbox.len() == 1 { "y" } else { "ies" }
+                );
             }
             for (key, entry) in inbox {
-                let Some(url) = entry.get("url").and_then(Value::as_str).map(str::to_string) else { continue };
-                let id = entry.get("id").and_then(Value::as_str).unwrap_or(&url).to_string();
+                let Some(url) = entry.get("url").and_then(Value::as_str).map(str::to_string) else {
+                    continue;
+                };
+                let id = entry
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&url)
+                    .to_string();
                 let marker = format!("{key}:{id}");
                 if seen.contains_key(&marker) {
                     continue;
@@ -1045,11 +1227,11 @@ impl App {
                     source: Source::App { key: key.clone() },
                     url: url.clone(),
                     note: String::new(),
-                    chat_id: 0,
-                    user_id: 0,
                 };
                 // App jobs run in this loop's task so they stay ordered and
-                // never overlap a chat job.
+                // never overlap a chat job; the lock makes that true even if
+                // both loops check `busy` at the same moment.
+                let _browser = self.job_lock.lock().await;
                 self.busy.store(true, Ordering::SeqCst);
                 *self.current.lock().await = Some(url.clone());
                 eprintln!("[vnbot] mailbox job {key}: {url}");
@@ -1109,15 +1291,30 @@ impl App {
         let data = callback.get("data").and_then(Value::as_str).unwrap_or("");
         let cid = callback.get("id").and_then(Value::as_str).unwrap_or("");
         if data == "app" {
-            self.tg.answer_callback(cid, "Mở Mini App bằng nút /app").await;
+            self.tg
+                .answer_callback(cid, "Mở Mini App bằng nút /app")
+                .await;
             return;
         }
-        self.tg.answer_callback(cid, "Nút này không còn dùng. Gửi lại link là bot chạy luôn.").await;
+        self.tg
+            .answer_callback(
+                cid,
+                "Nút này không còn dùng. Gửi lại link là bot chạy luôn.",
+            )
+            .await;
     }
 
     async fn on_message(&self, message: &Value) {
-        let chat_id = message.get("chat").and_then(|c| c.get("id")).and_then(Value::as_i64).unwrap_or(0);
-        let user_id = message.get("from").and_then(|f| f.get("id")).and_then(Value::as_i64).unwrap_or(0);
+        let chat_id = message
+            .get("chat")
+            .and_then(|c| c.get("id"))
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let user_id = message
+            .get("from")
+            .and_then(|f| f.get("id"))
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
         let from_app = message.get("web_app_data").is_some();
         let text = if from_app {
             message
@@ -1128,15 +1325,30 @@ impl App {
                 .trim()
                 .to_string()
         } else {
-            message.get("text").and_then(Value::as_str).unwrap_or("").trim().to_string()
+            message
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string()
         };
 
         if !self.allowed(user_id) {
-            let _ = self.tg.send_message(chat_id, "Bot này không mở công khai. Gửi /id để lấy id của bạn.", None).await;
+            let _ = self
+                .tg
+                .send_message(
+                    chat_id,
+                    "Bot này không mở công khai. Gửi /id để lấy id của bạn.",
+                    None,
+                )
+                .await;
             return;
         }
         if text.is_empty() {
-            let _ = self.tg.send_message(chat_id, "Chỉ nhận link dạng văn bản.", None).await;
+            let _ = self
+                .tg
+                .send_message(chat_id, "Chỉ nhận link dạng văn bản.", None)
+                .await;
             return;
         }
 
@@ -1171,11 +1383,22 @@ impl App {
         match command.as_str() {
             "/app" => {
                 if self.cfg.webapp_url.is_empty() {
-                    let _ = self.tg.send_message(chat_id, "Mini App chưa sẵn sàng. Thử lại sau ít phút.", None).await;
+                    let _ = self
+                        .tg
+                        .send_message(
+                            chat_id,
+                            "Mini App chưa sẵn sàng. Thử lại sau ít phút.",
+                            None,
+                        )
+                        .await;
                 } else {
                     let _ = self
                         .tg
-                        .send_message(chat_id, "⚡ <b>Mini App</b> — dán link vào, giải captcha ngay trong app.", Some(&webapp_buttons(&self.cfg.webapp_url)))
+                        .send_message(
+                            chat_id,
+                            "⚡ <b>Mini App</b> — dán link vào, giải captcha ngay trong app.",
+                            Some(&webapp_buttons(&self.cfg.webapp_url)),
+                        )
                         .await;
                 }
             }
@@ -1185,17 +1408,33 @@ impl App {
                 } else {
                     Some(webapp_buttons(&self.cfg.webapp_url))
                 };
-                let _ = self.tg.send_message(chat_id, &help_text(&self.support), markup.as_ref()).await;
+                let _ = self
+                    .tg
+                    .send_message(chat_id, &help_text(&self.support), markup.as_ref())
+                    .await;
             }
             "/id" => {
                 let _ = self
                     .tg
-                    .send_message(chat_id, &format!("user id: <code>{user_id}</code>\nchat id: <code>{chat_id}</code>"), None)
+                    .send_message(
+                        chat_id,
+                        &format!(
+                            "user id: <code>{user_id}</code>\nchat id: <code>{chat_id}</code>"
+                        ),
+                        None,
+                    )
                     .await;
             }
             "/check" => {
                 if argument.is_empty() {
-                    let _ = self.tg.send_message(chat_id, "Dùng: <code>/check https://link4m.org/go/xxxx</code>", None).await;
+                    let _ = self
+                        .tg
+                        .send_message(
+                            chat_id,
+                            "Dùng: <code>/check https://link4m.org/go/xxxx</code>",
+                            None,
+                        )
+                        .await;
                 } else {
                     let t = self.check_text(argument);
                     let _ = self.tg.send_message(chat_id, &t, None).await;
@@ -1215,7 +1454,10 @@ impl App {
                 let _ = self.tg.send_message(chat_id, &t, None).await;
             }
             _ => {
-                let _ = self.tg.send_message(chat_id, "Không rõ lệnh. /help để xem.", None).await;
+                let _ = self
+                    .tg
+                    .send_message(chat_id, "Không rõ lệnh. /help để xem.", None)
+                    .await;
             }
         }
     }
@@ -1253,7 +1495,11 @@ fn human_bytes(n: u64) -> String {
 
 fn machine_uptime() -> Option<u64> {
     let s = std::fs::read_to_string("/proc/uptime").ok()?;
-    s.split_whitespace().next()?.parse::<f64>().ok().map(|f| f as u64)
+    s.split_whitespace()
+        .next()?
+        .parse::<f64>()
+        .ok()
+        .map(|f| f as u64)
 }
 
 fn loadavg() -> Option<String> {
@@ -1274,7 +1520,9 @@ fn meminfo() -> Option<(u64, u64)> {
         let mut it = line.split_whitespace();
         match it.next() {
             Some("MemTotal:") => total = it.next().and_then(|v| v.parse().ok()).unwrap_or(0) * 1024,
-            Some("MemAvailable:") => avail = it.next().and_then(|v| v.parse().ok()).unwrap_or(0) * 1024,
+            Some("MemAvailable:") => {
+                avail = it.next().and_then(|v| v.parse().ok()).unwrap_or(0) * 1024
+            }
             _ => {}
         }
     }
@@ -1286,7 +1534,11 @@ fn meminfo() -> Option<(u64, u64)> {
 }
 
 fn disk_free(path: &str) -> Option<(u64, u64)> {
-    let out = std::process::Command::new("df").arg("-P").arg(path).output().ok()?;
+    let out = std::process::Command::new("df")
+        .arg("-P")
+        .arg(path)
+        .output()
+        .ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
     let line = text.lines().nth(1)?;
     let fields: Vec<&str> = line.split_whitespace().collect();
@@ -1303,7 +1555,9 @@ fn ensure_hosts() {
     use std::net::ToSocketAddrs;
     let host = "brunhild.challenges.cloudflare.com";
     let target = format!("{host}:443");
-    let Ok(addrs) = target.to_socket_addrs() else { return };
+    let Ok(addrs) = target.to_socket_addrs() else {
+        return;
+    };
     let mut v4: Vec<String> = Vec::new();
     for addr in addrs {
         if let std::net::SocketAddr::V6(v6) = addr {
@@ -1336,7 +1590,8 @@ fn ensure_hosts() {
     {
         return;
     }
-    let mut lines = String::from("\n# vnbypass: AAAA-only Cloudflare challenge host, pinned to IPv4\n");
+    let mut lines =
+        String::from("\n# vnbypass: AAAA-only Cloudflare challenge host, pinned to IPv4\n");
     for ip in &v4 {
         lines.push_str(&format!("{ip} {host}\n"));
     }
@@ -1346,7 +1601,9 @@ fn ensure_hosts() {
             let _ = f.write_all(lines.as_bytes());
             eprintln!("[vnbot] pinned {host} -> {}", v4.join(", "));
         }
-        Err(e) => eprintln!("[vnbot] cannot write /etc/hosts ({e}); the workflow pins it with sudo"),
+        Err(e) => {
+            eprintln!("[vnbot] cannot write /etc/hosts ({e}); the workflow pins it with sudo")
+        }
     }
 }
 
@@ -1385,7 +1642,10 @@ async fn main() {
                     Err(e) => eprintln!("[vnbot] menu button failed: {e}"),
                 }
             }
-            eprintln!("[vnbot] registered {} commands and the web app menu button", COMMANDS.len());
+            eprintln!(
+                "[vnbot] registered {} commands and the web app menu button",
+                COMMANDS.len()
+            );
         }
         Err(e) => eprintln!("[vnbot] could not register commands: {e}"),
     }
@@ -1394,8 +1654,13 @@ async fn main() {
     // startup instead of on the first user link.
     let worker = app.worker.clone();
     match worker.start().await {
-        Ok(()) => eprintln!("[vnbot] camoufox worker ready"),
-        Err(e) => eprintln!("[vnbot] camoufox worker failed to start: {e} (will retry on first job)"),
+        Ok(()) => {
+            let info = worker.ready_info().await.unwrap_or(Value::Null);
+            eprintln!("[vnbot] camoufox worker ready: {info}");
+        }
+        Err(e) => {
+            eprintln!("[vnbot] camoufox worker failed to start: {e} (will retry on first job)")
+        }
     }
 
     eprintln!(
@@ -1423,5 +1688,89 @@ async fn main() {
     stop.store(true, Ordering::SeqCst);
     job_loop.abort();
     mailbox_loop.abort();
-    eprintln!("[vnbot] stopped after {} jobs", app.jobs_done.load(Ordering::SeqCst));
+    eprintln!(
+        "[vnbot] stopped after {} jobs",
+        app.jobs_done.load(Ordering::SeqCst)
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chunk_keeps_short_text_whole() {
+        assert_eq!(chunk("a\nb", 100), vec!["a\nb"]);
+    }
+
+    #[test]
+    fn chunk_splits_on_lines_and_respects_limit() {
+        let text = (0..10)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let chunks = chunk(&text, 20);
+        assert!(chunks.len() > 1);
+        for c in &chunks {
+            assert!(c.chars().count() <= 20, "{c:?}");
+        }
+    }
+
+    #[test]
+    fn chunk_hard_splits_an_overlong_line() {
+        let text = "x".repeat(25);
+        assert_eq!(chunk(&text, 10), vec!["xxxxxxxxxx", "xxxxxxxxxx", "xxxxx"]);
+    }
+
+    #[test]
+    fn esc_escapes_html() {
+        assert_eq!(esc("<b>&"), "&lt;b&gt;&amp;");
+    }
+
+    #[test]
+    fn stage_bar_is_ten_cells_and_never_empty() {
+        for (hop, max) in [(1, 3), (2, 3), (3, 3), (0, 3), (1, 1)] {
+            let bar = stage_bar(hop, max);
+            assert_eq!(bar.chars().count(), 10);
+            assert!(bar.contains('█'));
+        }
+    }
+
+    #[test]
+    fn human_duration_units() {
+        assert_eq!(human_duration(59), "59s");
+        assert_eq!(human_duration(60), "1m00s");
+        assert_eq!(human_duration(3600), "1h00m");
+        assert_eq!(human_duration(86400), "1d0h");
+    }
+
+    #[test]
+    fn human_bytes_units() {
+        assert_eq!(human_bytes(512), "512 B");
+        assert_eq!(human_bytes(1536), "1.5 KB");
+        assert_eq!(human_bytes(1024 * 1024), "1 MB");
+    }
+
+    #[test]
+    fn res_from_json_reads_both_shapes() {
+        let ok = Res::from_json(&json!({
+            "status": "success", "result": "https://x", "elapsed": "1.20",
+            "engine": "link4m", "isUrl": true, "captchaRounds": 2
+        }));
+        assert!(ok.is_success());
+        assert_eq!(ok.engine, "link4m");
+        assert_eq!(ok.captcha_rounds, 2);
+        assert_eq!(ok.to_payload("https://short")["status"], "success");
+
+        let err = Res::from_json(&json!({"status": "error", "message": "nope"}));
+        assert!(!err.is_success());
+        assert_eq!(err.elapsed, "0.00");
+        assert_eq!(err.to_payload("https://short")["status"], "error");
+    }
+
+    #[test]
+    fn support_buttons_falls_back_to_the_supported_page() {
+        let b = support_buttons("");
+        assert_eq!(b["inline_keyboard"][0][0]["url"], SUPPORTED_URL);
+    }
 }
